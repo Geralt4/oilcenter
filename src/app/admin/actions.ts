@@ -118,10 +118,12 @@ export async function loginAdmin(_prev: AdminFormState, fd: FormData): Promise<A
   // A completed sign-in raises the token version, and the new cookie is signed with the value this same statement returned: the
   // admin's earlier sessions end, so the account is signed in on one device at a time. Only a completed sign-in gets here
   // (password, and the code when there is one), so nobody else can use it to sign the owner out.
+  // The password that was checked above is part of the WHERE: when it was replaced in the meantime (a password change or a
+  // reset from the server), the statement matches no row and nobody is signed in with a password that is no longer valid.
   const [signedIn] = await db
     .update(adminUsers)
     .set({ lastLoginAt: new Date(), tokenVersion: sql`${adminUsers.tokenVersion} + 1` })
-    .where(eq(adminUsers.id, admin.id))
+    .where(and(eq(adminUsers.id, admin.id), eq(adminUsers.passwordHash, admin.passwordHash)))
     .returning({ tokenVersion: adminUsers.tokenVersion });
   if (!signedIn) return { ok: false, message: 'Λάθος e-mail ή κωδικός.' };
   await createSession('admin', admin.id, signedIn.tokenVersion);
@@ -290,10 +292,17 @@ export async function changeAdminPassword(_prev: AdminFormState, fd: FormData): 
   if (row.totpConfirmedAt && !(await hasSudoSession())) {
     return { ok: false, message: 'Για να αλλάξετε τον κωδικό όταν είναι ενεργή η επαλήθευση δύο βημάτων, επιβεβαιώστε πρώτα την ταυτότητά σας (κωδικός και κωδικός εφαρμογής) στην ενότητα «Επιβεβαίωση ταυτότητας».' };
   }
-  // Bump the session version so other sessions are signed out; re-issue this one so the admin stays logged in here.
-  const nextVersion = row.tokenVersion + 1;
-  await db.update(adminUsers).set({ passwordHash: await hashPassword(next), tokenVersion: nextVersion }).where(eq(adminUsers.id, me.id));
-  await createSession('admin', me.id, nextVersion);
+  // Raise the session version so other sessions are signed out; re-issue this one so the admin stays logged in here. The
+  // version is raised by the statement itself, from the value stored at that moment, and the new cookie carries the value the
+  // statement returned. A value computed from the row read above would be the same number that a sign-in in the meantime
+  // received, and that sign-in (made with the old password) would keep its session.
+  const [changed] = await db
+    .update(adminUsers)
+    .set({ passwordHash: await hashPassword(next), tokenVersion: sql`${adminUsers.tokenVersion} + 1` })
+    .where(eq(adminUsers.id, me.id))
+    .returning({ tokenVersion: adminUsers.tokenVersion });
+  if (!changed) return { ok: false, message: 'Ο λογαριασμός δεν βρέθηκε. Συνδεθείτε ξανά.' };
+  await createSession('admin', me.id, changed.tokenVersion);
   return { ok: true, message: 'Ο κωδικός άλλαξε.' };
 }
 

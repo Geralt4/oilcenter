@@ -1573,6 +1573,92 @@ async function main() {
     currentIp = '203.0.113.1';
     await createSession('admin', admin.id, admin.tokenVersion);
   }
+  console.log('A sign-in with the old password that crosses a password change');
+  {
+    const { hashPassword, verifyPassword } = await import('../src/lib/auth/password');
+    const { getAdmin } = await import('../src/lib/auth/session');
+    const { client } = await import('../src/lib/db');
+    const { loginAdmin, changeAdminPassword } = await import('../src/app/admin/actions');
+    const oldPw = 'παλιός-κωδικός-7';
+    const newPw = 'νέος-κωδικός-8';
+    const rowOf = async (id: number) => (await db.select().from(adminUsers).where(eq(adminUsers.id, id)))[0]!;
+    // redirect() throws: a sign-in that succeeds ends in NEXT_REDIRECT, anything else answers with a message
+    const signIn = async (ip: string, email: string, password: string) => {
+      currentIp = ip;
+      try {
+        const r = (await loginAdmin(null, form({ email, password, totp: '' }))) as { ok: boolean; message: string } | null;
+        return { redirected: false, message: r?.message ?? '' };
+      } catch (err) {
+        if (String((err as { digest?: string }).digest ?? '').startsWith('NEXT_REDIRECT')) return { redirected: true, message: '' };
+        throw err;
+      }
+    };
+    const change = () => changeAdminPassword(null, form({ currentPassword: oldPw, newPassword: newPw, newPasswordRepeat: newPw }));
+    // Places one action inside another without leaving it to timing: `between` runs once, just before the first statement whose
+    // text matches, and then that statement runs as the action wrote it. The answer of the returned function: did it run.
+    const patched = client as unknown as { execute: (stmt: unknown, ...rest: unknown[]) => Promise<unknown> };
+    const realExecute = patched.execute;
+    const justBefore = (statement: RegExp, between: () => Promise<void>) => {
+      let ran = false;
+      patched.execute = async (stmt, ...rest) => {
+        const text = typeof stmt === 'string' ? stmt : (stmt as { sql: string }).sql;
+        if (!ran && statement.test(text)) {
+          ran = true;
+          await between();
+        }
+        return realExecute.call(client, stmt, ...rest);
+      };
+      return () => {
+        patched.execute = realExecute;
+        return ran;
+      };
+    };
+
+    // 1. The password change has read the account and has not yet written; a second device signs in with the old password.
+    const [one] = await db.insert(adminUsers).values({ email: 'crossing-1@example.com', name: 'Crossing1', passwordHash: await hashPassword(oldPw) }).returning();
+    currentIp = '203.0.113.90';
+    await createSession('admin', one.id, one.tokenVersion);
+    let crossed = { redirected: false, message: '' };
+    let crossingCookie = '';
+    const doneOne = justBefore(/^update "admin_users" set "password_hash"/, async () => {
+      const ownCookie = cookieJar.get('oc_admin')!;
+      crossed = await signIn('198.51.102.1', one.email, oldPw);
+      crossingCookie = cookieJar.get('oc_admin')!;
+      cookieJar.set('oc_admin', ownCookie);
+      currentIp = '203.0.113.90';
+    });
+    const changedOne = await change();
+    const ranOne = doneOne();
+    const afterOne = await rowOf(one.id);
+    check('(setup) a sign-in with the old password completed between the read and the write of a password change', ranOne && crossed.redirected && crossingCookie !== '', [ranOne, crossed]);
+    check('…the password change went through', changedOne?.ok === true && (await verifyPassword(newPw, afterOne.passwordHash)), changedOne);
+    check('…the session that changed the password still works', (await getAdmin())?.id === one.id);
+    cookieJar.set('oc_admin', crossingCookie);
+    check('…and the session opened with the old password is signed out', (await getAdmin()) === null);
+    check('…the version rose twice, once for the sign-in and once for the change', afterOne.tokenVersion === one.tokenVersion + 2, [one.tokenVersion, afterOne.tokenVersion]);
+
+    // 2. A sign-in has checked the old password and has not yet written; the owner changes the password on her own device.
+    const [two] = await db.insert(adminUsers).values({ email: 'crossing-2@example.com', name: 'Crossing2', passwordHash: await hashPassword(oldPw) }).returning();
+    let changedInside = false;
+    const doneTwo = justBefore(/^update "admin_users" set "last_login_at"/, async () => {
+      currentIp = '203.0.113.91';
+      await createSession('admin', two.id, two.tokenVersion);
+      changedInside = (await change())?.ok === true;
+      cookieJar.delete('oc_admin');
+      currentIp = '198.51.102.2';
+    });
+    const late = await signIn('198.51.102.2', two.email, oldPw);
+    const ranTwo = doneTwo();
+    const afterTwo = await rowOf(two.id);
+    check('(setup) a password change completed between the password check and the last statement of a sign-in', ranTwo && changedInside && (await verifyPassword(newPw, afterTwo.passwordHash)), [ranTwo, changedInside]);
+    check('a sign-in that checked the old password before the change is refused', !late.redirected && late.message === 'Λάθος e-mail ή κωδικός.', late);
+    check('…it opened no session', !cookieJar.has('oc_admin') && (await getAdmin()) === null);
+    check('…and the version rose once, for the change alone', afterTwo.tokenVersion === two.tokenVersion + 1, [two.tokenVersion, afterTwo.tokenVersion]);
+
+    await db.delete(adminUsers).where(inArray(adminUsers.id, [one.id, two.id]));
+    currentIp = '203.0.113.1';
+    await createSession('admin', admin.id, admin.tokenVersion);
+  }
 
   console.log('Registration does not tell who has an account; activation');
   {
