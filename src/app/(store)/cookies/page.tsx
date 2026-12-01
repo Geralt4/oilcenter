@@ -4,7 +4,11 @@ import { LegalShell } from '@/components/store/legal-shell';
 import { ordersOpen } from '@/lib/commerce-flag';
 import { getSettings } from '@/lib/settings.server';
 
-export const metadata: Metadata = { title: 'Πολιτική cookies', alternates: { canonical: '/cookies' } };
+export const metadata: Metadata = {
+  title: 'Πολιτική cookies',
+  description: 'Τι αποθηκεύει ο ιστότοπος oilcenter.gr στη συσκευή σας, πότε φορτώνεται ο χάρτης της Google και πώς διαχειρίζεστε τα cookies.',
+  alternates: { canonical: '/cookies' },
+};
 
 export default async function CookiesPage() {
   // the cart, the customer account and card payments exist only while the shop takes online orders

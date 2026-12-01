@@ -5,7 +5,11 @@ import { ordersOpen } from '@/lib/commerce-flag';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
 
-export const metadata: Metadata = { title: 'Όροι χρήσης', alternates: { canonical: '/terms' } };
+export const metadata: Metadata = {
+  title: 'Όροι χρήσης',
+  description: 'Οι όροι χρήσης του ιστοτόπου oilcenter.gr: ποιοι είμαστε, προϊόντα και τιμές, ευθύνη και επίλυση διαφορών.',
+  alternates: { canonical: '/terms' },
+};
 
 export default async function TermsPage() {
   const { shop, storefront } = await getSettings();
