@@ -90,6 +90,7 @@ export function SearchBox({ autoFocus = false, onNavigate }: { autoFocus?: boole
   const longEnough = query.trim().length >= 2;
   const showPanel = open && longEnough;
   const busy = loading && longEnough;
+  const optionId = (slug: string) => `${listId}-${slug}`;
 
   return (
     <div ref={wrapRef} className="relative">
@@ -114,6 +115,7 @@ export function SearchBox({ autoFocus = false, onNavigate }: { autoFocus?: boole
           role="combobox"
           aria-expanded={showPanel}
           aria-controls={listId}
+          aria-activedescendant={showPanel && items[active] ? optionId(items[active].slug) : undefined}
           aria-autocomplete="list"
           aria-label="Αναζήτηση προϊόντων"
           className="h-11 w-full rounded-xl border border-ink-200 bg-ink-50 pr-24 pl-11 text-ink-900 placeholder:text-ink-500 hover:border-ink-300 focus:border-focus focus:bg-white focus:shadow-[0_0_0_3px_rgb(242_163_11/0.22)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
@@ -137,7 +139,7 @@ export function SearchBox({ autoFocus = false, onNavigate }: { autoFocus?: boole
             <>
               <ul className="max-h-[60vh] overflow-y-auto p-2">
                 {items.map((item, i) => (
-                  <li key={item.slug} role="option" aria-selected={i === active}>
+                  <li key={item.slug} id={optionId(item.slug)} role="option" aria-selected={i === active}>
                     <Link
                       href={`/product/${item.slug}`}
                       onClick={() => {
