@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { useState } from 'react';
-import { ArrowRight, Check, Heart, Phone, ShieldCheck, ShoppingCart, Store, Truck } from 'lucide-react';
+import { ArrowRight, Check, Heart, ImageOff, Phone, ShieldCheck, ShoppingCart, Store, Truck } from 'lucide-react';
 import { QuantityStepper } from '@/components/store/quantity-stepper';
 import { useStoreConfig } from '@/components/store/store-context';
 import { AVAILABILITY_HINTS, AVAILABILITY_HINTS_IN_STORE, AVAILABILITY_LABELS, AVAILABILITY_TONE, type Availability } from '@/lib/availability';
@@ -94,7 +94,12 @@ export function ProductView({ product, images, variants, initialVariantId }: Pro
       {/* ── Gallery ── */}
       <div className="lg:sticky lg:top-44 lg:self-start">
         <div className="relative aspect-square overflow-hidden rounded-3xl border border-line bg-white shadow-tile">
-          {activeImage && <Image key={activeImage} src={activeImage} alt={`${product.brandName ?? ''} ${product.name}`.trim()} fill priority quality={85} sizes="(min-width: 1024px) 600px, 100vw" className="animate-fade-in object-contain p-6 sm:p-10" />}
+          {activeImage ? <Image key={activeImage} src={activeImage} alt={`${product.brandName ?? ''} ${product.name}`.trim()} fill priority quality={85} sizes="(min-width: 1024px) 600px, 100vw" className="animate-fade-in object-contain p-6 sm:p-10" /> : (
+            <>
+              <ImageOff aria-hidden="true" className="absolute inset-0 m-auto size-16 text-ink-300" />
+              <span className="sr-only">Χωρίς φωτογραφία</span>
+            </>
+          )}
           {discount > 0 && <span className="tabular absolute top-4 left-4 rounded-lg bg-red-600 px-2.5 py-1.5 text-sm font-bold text-white">−{discount}%</span>}
         </div>
         {images.length > 1 && (

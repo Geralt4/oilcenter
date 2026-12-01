@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { useState } from 'react';
-import { ArrowRight, Check, Heart, Phone, ShoppingCart } from 'lucide-react';
+import { ArrowRight, Check, Heart, ImageOff, Phone, ShoppingCart } from 'lucide-react';
 import { AvailabilityTag } from '@/components/store/availability';
 import { useStoreConfig } from '@/components/store/store-context';
 import type { CatalogProduct } from '@/lib/catalog';
@@ -55,7 +55,7 @@ export function ProductCard({ product, priority = false, sizes = GRID_IMAGE_SIZE
     <article className="group relative flex flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-tile transition-[box-shadow,transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-ink-200 hover:shadow-lift">
       <div className="relative">
         <Link href={href} tabIndex={-1} aria-hidden="true" className="relative block aspect-square overflow-hidden bg-white">
-          {image && (
+          {image ? (
             <Image
               src={image}
               alt=""
@@ -64,7 +64,7 @@ export function ProductCard({ product, priority = false, sizes = GRID_IMAGE_SIZE
               sizes={sizes}
               className="object-contain p-3 transition-transform duration-300 group-hover:scale-[1.04] sm:p-5"
             />
-          )}
+          ) : <ImageOff aria-hidden="true" className="absolute inset-0 m-auto size-10 text-ink-300" />}
         </Link>
 
         <div className="pointer-events-none absolute top-3 left-3 flex flex-col items-start gap-1.5">
