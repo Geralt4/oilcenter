@@ -115,8 +115,22 @@ export async function loginAdmin(_prev: AdminFormState, fd: FormData): Promise<A
     }
   }
 
-  await db.update(adminUsers).set({ lastLoginAt: new Date() }).where(eq(adminUsers.id, admin.id));
-  await createSession('admin', admin.id, admin.tokenVersion);
+  // A completed sign-in raises the token version, and the new cookie is signed with the value this same statement returned: the
+  // admin's earlier sessions end, so the account is signed in on one device at a time. Only a completed sign-in gets here
+  // (password, and the code when there is one), so nobody else can use it to sign the owner out.
+  // The password that was checked above is part of the WHERE: when it was replaced in the meantime (a password change or a
+  // reset from the server), the statement matches no row and nobody is signed in with a password that is no longer valid.
+  // The version that was read above is part of the WHERE too. Every change that ends the sessions of an account raises it:
+  // 2FA switched on, off or reset, a sign-out, another sign-in. The checks above were made against the account as it was
+  // before such a change, so a sign-in that it crossed matches no row; without this it would raise the version once more
+  // and leave with a valid session (for example with the password alone, after 2FA became required).
+  const [signedIn] = await db
+    .update(adminUsers)
+    .set({ lastLoginAt: new Date(), tokenVersion: sql`${adminUsers.tokenVersion} + 1` })
+    .where(and(eq(adminUsers.id, admin.id), eq(adminUsers.passwordHash, admin.passwordHash), eq(adminUsers.tokenVersion, admin.tokenVersion)))
+    .returning({ tokenVersion: adminUsers.tokenVersion });
+  if (!signedIn) return { ok: false, message: 'Λάθος e-mail ή κωδικός.' };
+  await createSession('admin', admin.id, signedIn.tokenVersion);
   redirect('/admin');
 }
 
@@ -282,10 +296,17 @@ export async function changeAdminPassword(_prev: AdminFormState, fd: FormData): 
   if (row.totpConfirmedAt && !(await hasSudoSession())) {
     return { ok: false, message: 'Για να αλλάξετε τον κωδικό όταν είναι ενεργή η επαλήθευση δύο βημάτων, επιβεβαιώστε πρώτα την ταυτότητά σας (κωδικός και κωδικός εφαρμογής) στην ενότητα «Επιβεβαίωση ταυτότητας».' };
   }
-  // Bump the session version so other sessions are signed out; re-issue this one so the admin stays logged in here.
-  const nextVersion = row.tokenVersion + 1;
-  await db.update(adminUsers).set({ passwordHash: await hashPassword(next), tokenVersion: nextVersion }).where(eq(adminUsers.id, me.id));
-  await createSession('admin', me.id, nextVersion);
+  // Raise the session version so other sessions are signed out; re-issue this one so the admin stays logged in here. The
+  // version is raised by the statement itself, from the value stored at that moment, and the new cookie carries the value the
+  // statement returned. A value computed from the row read above would be the same number that a sign-in in the meantime
+  // received, and that sign-in (made with the old password) would keep its session.
+  const [changed] = await db
+    .update(adminUsers)
+    .set({ passwordHash: await hashPassword(next), tokenVersion: sql`${adminUsers.tokenVersion} + 1` })
+    .where(eq(adminUsers.id, me.id))
+    .returning({ tokenVersion: adminUsers.tokenVersion });
+  if (!changed) return { ok: false, message: 'Ο λογαριασμός δεν βρέθηκε. Συνδεθείτε ξανά.' };
+  await createSession('admin', me.id, changed.tokenVersion);
   return { ok: true, message: 'Ο κωδικός άλλαξε.' };
 }
 
@@ -1272,7 +1293,8 @@ export async function saveSettings(_prev: AdminFormState, fd: FormData): Promise
   if (problems.length) return { ok: false, message: `Δεν αποθηκεύτηκε τίποτα. ${problems.slice(0, 3).join(' · ')}${problems.length > 3 ? ` · και ${problems.length - 3} ακόμη` : ''}.` };
 
   // These settings decide where customers' money goes, what they are charged and whether the shop is public: the bank
-  // accounts, the online-orders switch, the payment methods, the shipping fees, VAT and demo mode. A stolen session alone
+  // accounts, the online-orders switch, the payment methods, the shipping fees, VAT and demo mode. The shop e-mail is guarded
+  // too, because the site sends its order and form notices there. A stolen session alone
   // must not change them (an IBAN swapped in the middle of the night, a fee set to zero), so they need the identity
   // confirmation (password + authenticator code, five minutes) like the administrator changes. Everything else in this form
   // saves without it. Nothing is saved when the confirmation is missing, as with every other refusal here.
@@ -1284,6 +1306,7 @@ export async function saveSettings(_prev: AdminFormState, fd: FormData): Promise
   if (shipping.baseCents !== current.shipping.baseCents || shipping.perExtraKgCents !== current.shipping.perExtraKgCents || shipping.freeOverCents !== current.shipping.freeOverCents || shipping.codFeeCents !== current.shipping.codFeeCents) guarded.push('τα μεταφορικά');
   if (vatRate !== current.tax.vatRate) guarded.push('τον ΦΠΑ');
   if (bool(fd, 'demoMode') !== current.storefront.demoMode) guarded.push('τη δοκιμαστική λειτουργία');
+  if (shop.email !== current.shop.email) guarded.push('το e-mail του καταστήματος');
   if (guarded.length && !(await hasSudoSession())) {
     const list = guarded.length === 1 ? guarded[0] : `${guarded.slice(0, -1).join(', ')} και ${guarded[guarded.length - 1]}`;
     return { ok: false, message: `Δεν αποθηκεύτηκε τίποτα. Για να αλλάξετε ${list} χρειάζεται πρώτα επιβεβαίωση ταυτότητας (κωδικός και κωδικός εφαρμογής) στην ενότητα «Επιβεβαίωση ταυτότητας» στην κορυφή της σελίδας. Αν δεν έχετε ενεργή επαλήθευση δύο βημάτων, ενεργοποιήστε την πρώτα από την ίδια σελίδα.` };

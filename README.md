@@ -30,9 +30,9 @@ Admin login = `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `.env.local`. Change the pas
 | `npm run catalog:build` | rebuild `catalog/catalog.json` + `public/catalog/*.webp` from the client's photos |
 | `npm run test:orders` | order logic, incl. availability and payment outcomes, the confirmation-mail state the order page reads, the checkout's length limits, the footer's service line and the Stripe return link with its per-address limit (runs on a throwaway snapshot of the DB) — 355 checks |
 | `npm run test:viva` | Viva adapter with a mocked `fetch`: create, return, webhook, IP allow-list, unmatched payments — 198 checks |
-| `npm run test:admin` | admin actions: prices and CSV round trip, sales, coupons, orders and payment review, categories, product sizes, IBANs, the settings behind the identity confirmation, a password change with 2FA, customer and admin sign-in and password-reset limits, given-up payment mails, registration and account activation, products with history kept, `create-admin`, `skroutz-prices --force`, and the data patches (a failing one, their order, a retry giving the result of a clean run, the dashboard record) — 397 checks |
+| `npm run test:admin` | admin actions: prices and CSV round trip, sales, coupons, orders and payment review, categories, product sizes, IBANs, the settings behind the identity confirmation, a password change with 2FA, a sign-in crossed by each change that ends the sessions of an account, customer and admin sign-in and password-reset limits, given-up payment mails, registration and account activation, products with history kept, `create-admin`, `skroutz-prices --force`, and the data patches (a failing one, their order, a retry giving the result of a clean run, the dashboard record) — 439 checks |
 | `npm run test:catalog` | catalogue data, search, sizes and hazard tables, the saved cart and favourites (tabs, migration) and the checkout draft — 136 checks |
-| `npm run test:security` | commerce switch, MFA, limits, upload tokens/deadline/rollback, media symlinks, constant-time access tokens, the admin-session scan, backup encryption, statistics limits, mail transport (file fallback, SMTP timeouts, address redaction), `seed --force` and `package.json` — 249 checks |
+| `npm run test:security` | commerce switch, MFA, limits, upload tokens/deadline/rollback, media symlinks, constant-time access tokens, the admin-session scan, backup encryption, statistics limits, mail transport (file fallback, SMTP timeouts, address redaction), `seed --force` and `package.json` — 261 checks |
 | `npm run test:feed` | Skroutz feed regression test: what is listed, valid XML, barcodes, cache and rate limit (same throwaway snapshot) — 104 checks |
 | `npm run test:flows` | real browser flow on a throwaway DB: login + TOTP, confirmed database download, CSV import, photo/SDS save, statistics page, resending a payment mail, the favourites error and retry, the dashboard's data-update line (builds first) — 84 checks |
 | `npm run test:card` | whole card journey in a browser against a fake Viva server, the checkout's field errors and its draft after Back, the order page's confirmation-mail notice, plus registration, activation and sign-out of a customer account (builds first) — 96 checks |
@@ -107,7 +107,8 @@ in "Before going live" above and in [`VIVA.md`](VIVA.md) section 10.
 
 1. **Enable 2FA** on the owner's admin account: *Ρυθμίσεις → «Επαλήθευση δύο βημάτων (2FA)» → «Ενεργοποίηση»* (it asks
    for the current password), scan the QR code, type the code. Without 2FA the identity confirmation in step 2 cannot be
-   given, and without that, switching demo mode off, changing the IBAN (step 3) and opening ordering (step 8) are refused.
+   given, and without that, switching demo mode off, changing the shop e-mail, changing the IBAN (step 3) and opening
+   ordering (step 8) are refused.
 2. **Confirm identity:** *Ρυθμίσεις → «Επιβεβαίωση ταυτότητας»* (password + the 2FA code). It lasts 5 minutes, for that
    session only.
 3. **Set the IBAN** in *Τρόποι πληρωμής* and save while the confirmation is valid. It is needed if bank transfer is
@@ -170,6 +171,9 @@ What the deployment-level protections do and where they live — read together w
   `/resend-activation` (5 requests per 30 minutes per address of the visitor, 3 per hour per e-mail, same answer whatever
   the e-mail). A password reset also activates the account. Customers from before migration 0022 were activated by its
   backfill. Guest checkout and the order lookup do not need an account.
+- **Admin sessions:** a session lasts 12 hours. A successful sign-in ends that administrator's earlier sessions, so an
+  account is signed in on one device at a time. «Αποσύνδεση», a password change and a 2FA change end all of them. A
+  sign-in that was under way with the old password while the password changed is refused or signed out as well.
 - **Admin two-step verification (TOTP):** Admin → Ρυθμίσεις → «Επαλήθευση δύο βημάτων» enrolls an authenticator app
   (QR code). Once confirmed, every admin login also requires the 6-digit code; each code is **single-use** (its time step
   is burned in the database, so replay inside the 30 s window fails), and separate limits guard guessing the code (5 wrong codes per address and 10 per account, per 15 minutes; the account cap is only reachable with the right password). Turning
