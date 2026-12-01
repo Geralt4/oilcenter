@@ -96,13 +96,12 @@ export function ProductCard({ product, priority = false, sizes = GRID_IMAGE_SIZE
         </h3>
 
         {product.variants.length > 1 && (
-          <div role="radiogroup" aria-label="Συσκευασία" className="relative z-10 flex flex-wrap gap-1.5">
+          <div role="group" aria-label="Συσκευασία" className="relative z-10 flex flex-wrap gap-1.5">
             {product.variants.map((v) => (
               <button
                 key={v.id}
                 type="button"
-                role="radio"
-                aria-checked={v.id === variant.id}
+                aria-pressed={v.id === variant.id}
                 disabled={!v.inStock}
                 onClick={() => setVariantId(v.id)}
                 className={cn(
