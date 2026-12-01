@@ -104,6 +104,7 @@ export async function retryCardPayment(number: string, token: string): Promise<{
 }
 
 export async function checkCoupon(code: string, lines: Array<{ variantId: number; quantity: number }>): Promise<{ coupon: AppliedCoupon | null; error: string | null }> {
+  if (!(await canOrderNow())) return { coupon: null, error: 'Οι online παραγγελίες δεν είναι διαθέσιμες αυτή τη στιγμή.' };
   const limited = await rateLimit(`coupon:${await clientIp()}`, 15, 10 * 60 * 1000);
   if (!limited.ok) return { coupon: null, error: 'Πολλές προσπάθειες. Δοκιμάστε ξανά σε λίγο.' };
   const resolved = await resolveCartLines(Array.isArray(lines) ? lines.slice(0, 100) : []);

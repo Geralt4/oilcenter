@@ -21,7 +21,7 @@ async function main() {
   process.env.COMMERCE_ENABLED = 'false';
   dir = await cloneDatabase('oc-sec-');
   const { eq, sql } = await import('drizzle-orm');
-  const { db } = await import('../src/lib/db');
+  const { client, db } = await import('../src/lib/db');
   const { orders } = await import('../src/lib/db/schema');
   const { DEFAULT_SETTINGS } = await import('../src/lib/settings');
   const { commerceEnabled } = await import('../src/lib/commerce-flag');
@@ -35,6 +35,18 @@ async function main() {
 
   console.log('Commerce switch (COMMERCE_ENABLED=false)');
   check('flag reads as disabled', commerceEnabled() === false);
+
+  const { POST: postCart } = await import('../src/app/api/cart/route');
+  const cartRequest = new Request('http://localhost/api/cart', { method: 'POST', body: 'not JSON' });
+  const rateLimitsBefore = (await client.execute('select * from rate_limits order by 1')).rows;
+  const cart = await postCart(cartRequest);
+  const cartBody = await cart.json();
+  check('posting a cart returns 503 commerce_disabled before reading the body', cart.status === 503 && cartBody.error === 'commerce_disabled' && !cartRequest.bodyUsed, { status: cart.status, body: cartBody });
+  check('a closed cart request leaves the rate-limit table untouched', JSON.stringify((await client.execute('select * from rate_limits order by 1')).rows) === JSON.stringify(rateLimitsBefore));
+
+  const { checkCoupon } = await import('../src/app/(store)/checkout/actions');
+  const coupon = await checkCoupon('CATALOGUE', []);
+  check('checking a coupon is refused while ordering is closed', coupon.coupon === null && coupon.error === 'Οι online παραγγελίες δεν είναι διαθέσιμες αυτή τη στιγμή.', coupon);
 
   const base = {
     email: 'buyer@example.com', phone: '6900000000', firstName: 'Τεστ', lastName: 'Αγοραστής', shippingMethod: 'courier' as const, paymentMethod: 'cod' as const,
@@ -63,6 +75,9 @@ async function main() {
   });
   check('a real order exists in the database', (await db.select().from(orders).where(eq(orders.isTest, false))).length === 1);
   check('accountsAvailable stays false with a real order present (no history escape)', (await accountsAvailable()) === false);
+  const { updateProfile } = await import('../src/app/(store)/account/actions');
+  const profile = await updateProfile(null, new FormData());
+  check('updating a profile is refused before looking up the customer', profile?.ok === false && profile.message === 'Οι λογαριασμοί πελατών θα ανοίξουν μαζί με τις online παραγγελίες.', profile);
 
   console.log('Public form size guard');
   const { formTooBig } = await import('../src/lib/form-size');
@@ -88,7 +103,6 @@ async function main() {
   const otherAccount = await rateLimit('login:9.9.9.9:other@example.com', 8, 15 * 60 * 1000);
   check('per-account budget is independent of the IP pool', otherAccount.ok, otherAccount);
   // The counter is in SQLite: inspect the row directly (raw keys are hashed, never stored).
-  const { client } = await import('../src/lib/db');
   // a counter that only failures move: peeking spends nothing, and the limit trips exactly when it is reached
   const { peekLimit } = await import('../src/lib/rate-limit');
   check('peeking at an untouched counter is allowed', (await peekLimit('peek:untouched', 3, 60_000)).ok);

@@ -1,13 +1,14 @@
 import type { Metadata } from 'next';
 import Image from 'next/image';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { Check, CircleAlert, CircleCheck, Navigation, Phone } from 'lucide-react';
 import { AvailabilityTag } from '@/components/store/availability';
 import { ClearCart, ClearCheckoutDraft } from '@/components/store/clear-cart';
 import { RetryPayment } from '@/components/store/retry-payment';
 import { buttonClass } from '@/components/ui/button';
 import { getCustomer } from '@/lib/auth/session';
+import { commerceEnabled } from '@/lib/commerce-flag';
 import type { OrderStatus } from '@/lib/db/schema';
 import { getOrderByNumber, ORDER_STATUS_LABELS, PAYMENT_STATUS_LABELS } from '@/lib/orders';
 import { safeEqual } from '@/lib/secure-compare';
@@ -26,6 +27,7 @@ export const metadata: Metadata = { title: 'Η παραγγελία σας', rob
 type Props = { params: Promise<{ number: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
 
 export default async function OrderPage({ params, searchParams }: Props) {
+  if (!commerceEnabled()) redirect('/');
   const [{ number }, sp] = await Promise.all([params, searchParams]);
   const token = typeof sp.t === 'string' ? sp.t : '';
   const [order, settings, customer] = await Promise.all([getOrderByNumber(number.toUpperCase()), getSettings(), getCustomer()]);
