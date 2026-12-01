@@ -66,11 +66,11 @@ export function Header({ settings, tree, brands, customerName, canOrder, adminPr
             {storefront.b2bPage && <Link href="/professionals" className="hidden hover:text-white xl:inline">Για επαγγελματίες</Link>}
             <Link href="/about" className="hidden hover:text-white lg:inline">Το κατάστημα</Link>
             <Link href="/contact" className="hidden hover:text-white lg:inline">Επικοινωνία</Link>
-            <a href={mapsDirectionsUrl(shop)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 hover:text-white">
+            <a href={mapsDirectionsUrl(shop)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 hover:text-white max-md:min-h-6">
               <Navigation className="h-3.5 w-3.5 text-oil-400" />
               Οδηγίες
             </a>
-            <a href={telHref(shop.phone)} className="flex items-center gap-1.5 font-semibold text-white hover:text-oil-300">
+            <a href={telHref(shop.phone)} className="flex items-center gap-1.5 font-semibold text-white hover:text-oil-300 max-md:min-h-6">
               <Phone className="h-3.5 w-3.5 text-oil-400" />
               <span className="tabular">{shop.phone}</span>
             </a>
