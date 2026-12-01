@@ -120,10 +120,14 @@ export async function loginAdmin(_prev: AdminFormState, fd: FormData): Promise<A
   // (password, and the code when there is one), so nobody else can use it to sign the owner out.
   // The password that was checked above is part of the WHERE: when it was replaced in the meantime (a password change or a
   // reset from the server), the statement matches no row and nobody is signed in with a password that is no longer valid.
+  // The version that was read above is part of the WHERE too. Every change that ends the sessions of an account raises it:
+  // 2FA switched on, off or reset, a sign-out, another sign-in. The checks above were made against the account as it was
+  // before such a change, so a sign-in that it crossed matches no row; without this it would raise the version once more
+  // and leave with a valid session (for example with the password alone, after 2FA became required).
   const [signedIn] = await db
     .update(adminUsers)
     .set({ lastLoginAt: new Date(), tokenVersion: sql`${adminUsers.tokenVersion} + 1` })
-    .where(and(eq(adminUsers.id, admin.id), eq(adminUsers.passwordHash, admin.passwordHash)))
+    .where(and(eq(adminUsers.id, admin.id), eq(adminUsers.passwordHash, admin.passwordHash), eq(adminUsers.tokenVersion, admin.tokenVersion)))
     .returning({ tokenVersion: adminUsers.tokenVersion });
   if (!signedIn) return { ok: false, message: 'Λάθος e-mail ή κωδικός.' };
   await createSession('admin', admin.id, signedIn.tokenVersion);

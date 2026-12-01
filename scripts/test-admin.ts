@@ -1660,6 +1660,318 @@ async function main() {
     await createSession('admin', admin.id, admin.tokenVersion);
   }
 
+  console.log('REVIEW ATTACK: other account changes that cross a sign-in');
+  {
+    const { hashPassword } = await import('../src/lib/auth/password');
+    const { getAdmin, createSudoSession } = await import('../src/lib/auth/session');
+    const { totpFor, newTotpSecret } = await import('../src/lib/auth/totp');
+    const { client } = await import('../src/lib/db');
+    const { loginAdmin, confirmTotpEnrollment, resetAdminMfa } = await import('../src/app/admin/actions');
+    const pw = 'review-attack-pw-1';
+    const signIn = async (ip: string, email: string, password: string, totp = '') => {
+      currentIp = ip;
+      try {
+        const r = (await loginAdmin(null, form({ email, password, totp }))) as { ok: boolean; message: string } | null;
+        return { redirected: false, message: r?.message ?? '' };
+      } catch (err) {
+        if (String((err as { digest?: string }).digest ?? '').startsWith('NEXT_REDIRECT')) return { redirected: true, message: '' };
+        throw err;
+      }
+    };
+    const patched = client as unknown as { execute: (stmt: unknown, ...rest: unknown[]) => Promise<unknown> };
+    const realExecute = patched.execute;
+    const justBefore = (statement: RegExp, between: () => Promise<void>) => {
+      let ran = false;
+      patched.execute = async (stmt, ...rest) => {
+        const text = typeof stmt === 'string' ? stmt : (stmt as { sql: string }).sql;
+        if (!ran && statement.test(text)) { ran = true; await between(); }
+        return realExecute.call(client, stmt, ...rest);
+      };
+      return () => { patched.execute = realExecute; return ran; };
+    };
+
+    // A. The password is known to an attacker. The owner turns 2FA on. A password-only sign-in that read the account before
+    //    the confirmation writes its last statement after it.
+    const secretA = newTotpSecret();
+    const [a] = await db.insert(adminUsers).values({ email: 'attack-a@example.com', name: 'AttackA', passwordHash: await hashPassword(pw), totpSecret: secretA }).returning();
+    let confirmedOk = false;
+    let ownerCookieA = '';
+    const doneA = justBefore(/^update "admin_users" set "last_login_at"/, async () => {
+      currentIp = '203.0.113.70';
+      await createSession('admin', a.id, a.tokenVersion);
+      const r = await confirmTotpEnrollment(null, form({ totp: totpFor(secretA, a.email).generate() }));
+      confirmedOk = r?.ok === true;
+      ownerCookieA = cookieJar.get('oc_admin')!;
+      cookieJar.delete('oc_admin');
+    });
+    const attackA = await signIn('198.51.103.1', a.email, pw);
+    const ranA = doneA();
+    const attackCookieA = cookieJar.get('oc_admin');
+    const rowA = (await db.select().from(adminUsers).where(eq(adminUsers.id, a.id)))[0]!;
+    const attackerValidA = attackCookieA ? (await getAdmin())?.id === a.id : false;
+    check('(setup A) 2FA was confirmed between the read and the last statement of a password-only sign-in', ranA && confirmedOk && rowA.totpConfirmedAt !== null, [ranA, confirmedOk]);
+    check('ATTACK A: the password-only sign-in is refused or its session is dead after 2FA became required', !attackerValidA, { attackA, attackerValidA, ver: [a.tokenVersion, rowA.tokenVersion] });
+    cookieJar.set('oc_admin', ownerCookieA);
+    console.log(`    (info A) owner session after the crossing sign-in: ${(await getAdmin())?.id === a.id ? 'valid' : 'signed out'}`);
+
+    // B. Another admin resets this admin's 2FA (lost phone) while a sign-in with password and code is between its checks and
+    //    its last statement.
+    const secretB = newTotpSecret();
+    const [b] = await db.insert(adminUsers).values({ email: 'attack-b@example.com', name: 'AttackB', passwordHash: await hashPassword(pw), totpSecret: secretB, totpConfirmedAt: new Date() }).returning();
+    const [owner] = await db.select().from(adminUsers).where(eq(adminUsers.id, admin.id));
+    const doneB = justBefore(/^update "admin_users" set "last_login_at"/, async () => {
+      currentIp = '203.0.113.71';
+      await createSession('admin', owner.id, owner.tokenVersion);
+      await createSudoSession();
+      await resetAdminMfa(form({ id: String(b.id) }));
+      cookieJar.delete('oc_admin');
+      cookieJar.delete('oc_admin_sudo');
+    });
+    const attackB = await signIn('198.51.103.2', b.email, pw, totpFor(secretB, b.email).generate());
+    const ranB = doneB();
+    const rowB = (await db.select().from(adminUsers).where(eq(adminUsers.id, b.id)))[0]!;
+    const attackerValidB = cookieJar.get('oc_admin') ? (await getAdmin())?.id === b.id : false;
+    check('(setup B) the 2FA reset ran between the code check and the last statement of a sign-in', ranB && rowB.totpConfirmedAt === null, [ranB]);
+    check('ATTACK B: the sign-in that crossed a 2FA reset (which "signs that account out") has no valid session', !attackerValidB, { attackB, attackerValidB, ver: [b.tokenVersion, rowB.tokenVersion] });
+
+    await db.delete(adminUsers).where(inArray(adminUsers.id, [a.id, b.id]));
+    currentIp = '203.0.113.1';
+    await createSession('admin', admin.id, admin.tokenVersion);
+  }
+
+  console.log('Every statement that raises token_version, crossed by a sign-in');
+  {
+    // The statements, and where each one is crossed:
+    //   admin_users   src/app/admin/actions.ts  loginAdmin                 (C below)
+    //                                           confirmTotpEnrollment      (ATTACK A above)
+    //                                           disableTotp                (D)
+    //                                           resetAdminMfa              (ATTACK B above)
+    //                                           changeAdminPassword        ("crosses a password change" above)
+    //                 src/lib/auth/session.ts   revokeAllSessions, admin   (E, through logoutAdmin)
+    //                 scripts/create-admin.ts   password reset             (F)
+    //                 scripts/reset-mfa.ts                                 (G)
+    //   customers     src/app/(store)/account/actions.ts  resetPassword    (H)
+    //                 src/lib/auth/session.ts   revokeAllSessions, customer (I, through logoutCustomer)
+    // Nothing in the boot chain (snapshot, migrate, seed, patches) raises it.
+    const { hashPassword, verifyPassword, randomToken, sha256 } = await import('../src/lib/auth/password');
+    const { getAdmin, getCustomer } = await import('../src/lib/auth/session');
+    const { totpFor, newTotpSecret } = await import('../src/lib/auth/totp');
+    const { client } = await import('../src/lib/db');
+    const { customers } = await import('../src/lib/db/schema');
+    const { loginAdmin, disableTotp, logoutAdmin } = await import('../src/app/admin/actions');
+    const { loginCustomer, logoutCustomer, resetPassword } = await import('../src/app/(store)/account/actions');
+    const pw = 'crossing-class-pw-1';
+    const REFUSED = 'Λάθος e-mail ή κωδικός.';
+    const redirected = (err: unknown) => String((err as { digest?: string }).digest ?? '').startsWith('NEXT_REDIRECT');
+    const adminRow = async (id: number) => (await db.select().from(adminUsers).where(eq(adminUsers.id, id)))[0]!;
+    const signIn = async (ip: string, email: string, totp = '') => {
+      currentIp = ip;
+      try {
+        const r = (await loginAdmin(null, form({ email, password: pw, totp }))) as { ok: boolean; message: string } | null;
+        return { redirected: false, message: r?.message ?? '' };
+      } catch (err) {
+        if (redirected(err)) return { redirected: true, message: '' };
+        throw err;
+      }
+    };
+    // `between` runs once: just before ('before') or just after ('after') the first statement whose text matches.
+    const patched = client as unknown as { execute: (stmt: unknown, ...rest: unknown[]) => Promise<unknown> };
+    const realExecute = patched.execute;
+    const around = (when: 'before' | 'after', statement: RegExp, between: () => Promise<void>) => {
+      let ran = false;
+      patched.execute = async (stmt, ...rest) => {
+        const text = typeof stmt === 'string' ? stmt : (stmt as { sql: string }).sql;
+        const hit = !ran && statement.test(text);
+        if (hit) ran = true;
+        if (hit && when === 'before') await between();
+        const out = await realExecute.call(client, stmt, ...rest);
+        if (hit && when === 'after') await between();
+        return out;
+      };
+      return () => {
+        patched.execute = realExecute;
+        return ran;
+      };
+    };
+    const LAST_OF_SIGN_IN = /^update "admin_users" set "last_login_at"/;
+    // the cookie in the jar, if any, belongs to the crossed sign-in: is it a session of this admin?
+    const sessionOf = async (id: number) => (cookieJar.has('oc_admin') ? (await getAdmin())?.id === id : false);
+    const script = (file: string, ...args: string[]) => spawnSync(TSX.node, [TSX.cli, file, ...args], { env: process.env, encoding: 'utf8' });
+
+    // C. Two sign-ins of one account at the same moment: the second completes between the checks and the last statement of the first.
+    const [c] = await db.insert(adminUsers).values({ email: 'cross-c@example.com', name: 'CrossC', passwordHash: await hashPassword(pw) }).returning();
+    cookieJar.delete('oc_admin');
+    let secondC = { redirected: false, message: '' };
+    let secondCookieC = '';
+    const doneC = around('before', LAST_OF_SIGN_IN, async () => {
+      secondC = await signIn('203.0.113.72', c.email);
+      secondCookieC = cookieJar.get('oc_admin') ?? '';
+      cookieJar.delete('oc_admin');
+    });
+    const firstC = await signIn('198.51.103.3', c.email);
+    const ranC = doneC();
+    const rowC = await adminRow(c.id);
+    check('(setup C) a second sign-in completed between the checks and the last statement of a sign-in', ranC && secondC.redirected && secondCookieC !== '', [ranC, secondC]);
+    check('C: the sign-in that was crossed is refused and has no valid session', !firstC.redirected && firstC.message === REFUSED && !(await sessionOf(c.id)), { firstC, ver: [c.tokenVersion, rowC.tokenVersion] });
+    cookieJar.set('oc_admin', secondCookieC);
+    check('C: the sign-in that completed keeps its session, and the version rose once', (await getAdmin())?.id === c.id && rowC.tokenVersion === c.tokenVersion + 1, [c.tokenVersion, rowC.tokenVersion]);
+
+    // D. The owner switches her own 2FA off (with a code) while a sign-in with password and code is before its last statement.
+    const secretD = newTotpSecret();
+    const [d] = await db.insert(adminUsers).values({ email: 'cross-d@example.com', name: 'CrossD', passwordHash: await hashPassword(pw), totpSecret: secretD, totpConfirmedAt: new Date() }).returning();
+    cookieJar.delete('oc_admin');
+    let offD = false;
+    const doneD = around('before', LAST_OF_SIGN_IN, async () => {
+      currentIp = '203.0.113.73';
+      await createSession('admin', d.id, d.tokenVersion);
+      // the sign-in has used the code of this time step: the owner's app shows the next one
+      offD = (await disableTotp(null, form({ totp: totpFor(secretD, d.email).generate({ timestamp: Date.now() + 30_000 }) })))?.ok === true;
+      cookieJar.delete('oc_admin');
+    });
+    const crossedD = await signIn('198.51.103.4', d.email, totpFor(secretD, d.email).generate());
+    const ranD = doneD();
+    const rowD = await adminRow(d.id);
+    check('(setup D) 2FA was switched off between the code check and the last statement of a sign-in', ranD && offD && rowD.totpConfirmedAt === null, [ranD, offD]);
+    check('D: the sign-in that crossed it is refused and has no valid session', !crossedD.redirected && crossedD.message === REFUSED && !(await sessionOf(d.id)), { crossedD, ver: [d.tokenVersion, rowD.tokenVersion] });
+
+    // E. The owner presses "sign out" (it ends every session of the account) while a sign-in is before its last statement.
+    const [e] = await db.insert(adminUsers).values({ email: 'cross-e@example.com', name: 'CrossE', passwordHash: await hashPassword(pw) }).returning();
+    cookieJar.delete('oc_admin');
+    let outE = false;
+    const doneE = around('before', LAST_OF_SIGN_IN, async () => {
+      currentIp = '203.0.113.74';
+      await createSession('admin', e.id, e.tokenVersion);
+      await logoutAdmin().catch((err) => {
+        if (!redirected(err)) throw err;
+        outE = true;
+      });
+      cookieJar.delete('oc_admin');
+    });
+    const crossedE = await signIn('198.51.103.5', e.email);
+    const ranE = doneE();
+    const rowE = await adminRow(e.id);
+    check('(setup E) a sign-out of the account completed between the checks and the last statement of a sign-in', ranE && outE && rowE.tokenVersion > e.tokenVersion, [ranE, outE]);
+    check('E: the sign-in that crossed it is refused and has no valid session', !crossedE.redirected && crossedE.message === REFUSED && !(await sessionOf(e.id)), { crossedE, ver: [e.tokenVersion, rowE.tokenVersion] });
+
+    // F. The password is reset from the server (scripts/create-admin.ts) while a sign-in with the old one is before its last statement.
+    const [f] = await db.insert(adminUsers).values({ email: 'cross-f@example.com', name: 'CrossF', passwordHash: await hashPassword(pw) }).returning();
+    cookieJar.delete('oc_admin');
+    let resetF = -1;
+    const doneF = around('before', LAST_OF_SIGN_IN, async () => {
+      resetF = script('scripts/create-admin.ts', f.email, 'server-reset-password-9').status ?? -1;
+    });
+    const crossedF = await signIn('198.51.103.6', f.email);
+    const ranF = doneF();
+    const rowF = await adminRow(f.id);
+    check('(setup F) the script replaced the password between the password check and the last statement of a sign-in', ranF && resetF === 0 && (await verifyPassword('server-reset-password-9', rowF.passwordHash)), [ranF, resetF]);
+    check('F: the sign-in that crossed it is refused and has no valid session', !crossedF.redirected && crossedF.message === REFUSED && !(await sessionOf(f.id)), { crossedF, ver: [f.tokenVersion, rowF.tokenVersion] });
+
+    // G. 2FA is reset from the server (scripts/reset-mfa.ts) while a sign-in with password and code is before its last statement.
+    const secretG = newTotpSecret();
+    const [g] = await db.insert(adminUsers).values({ email: 'cross-g@example.com', name: 'CrossG', passwordHash: await hashPassword(pw), totpSecret: secretG, totpConfirmedAt: new Date() }).returning();
+    cookieJar.delete('oc_admin');
+    let resetG = -1;
+    const doneG = around('before', LAST_OF_SIGN_IN, async () => {
+      resetG = script('scripts/reset-mfa.ts', g.email).status ?? -1;
+    });
+    const crossedG = await signIn('198.51.103.7', g.email, totpFor(secretG, g.email).generate());
+    const ranG = doneG();
+    const rowG = await adminRow(g.id);
+    check('(setup G) the script reset 2FA between the code check and the last statement of a sign-in', ranG && resetG === 0 && rowG.totpConfirmedAt === null, [ranG, resetG]);
+    check('G: the sign-in that crossed it is refused and has no valid session', !crossedG.redirected && crossedG.message === REFUSED && !(await sessionOf(g.id)), { crossedG, ver: [g.tokenVersion, rowG.tokenVersion] });
+
+    await db.delete(adminUsers).where(inArray(adminUsers.id, [c.id, d.id, e.id, f.id, g.id]));
+    cookieJar.delete('oc_admin');
+
+    // Customers. A customer sign-in raises nothing: it opens its session with the version that it read, so a change in between
+    // leaves it with a version that is no longer the stored one.
+    const oldPw = 'παλιός-κωδικός-7';
+    const newPw = 'νέος-κωδικός-8';
+    const makeCustomer = async (email: string) => {
+      const token = randomToken();
+      const [row] = await db.insert(customers).values({ email, passwordHash: await hashPassword(oldPw), firstName: 'Άννα', lastName: 'Δοκιμή', emailVerifiedAt: new Date(), resetTokenHash: sha256(token), resetTokenExpires: new Date(Date.now() + 3600_000) }).returning();
+      return { row, token };
+    };
+    const customerRow = async (id: number) => (await db.select().from(customers).where(eq(customers.id, id)))[0]!;
+    const customerSignIn = async (ip: string, email: string) => {
+      currentIp = ip;
+      try {
+        const r = await loginCustomer(null, form({ email, password: oldPw }));
+        return { redirected: false, message: r?.message ?? '' };
+      } catch (err) {
+        if (redirected(err)) return { redirected: true, message: '' };
+        throw err;
+      }
+    };
+    const reset = async (ip: string, token: string) => {
+      currentIp = ip;
+      try {
+        const r = await resetPassword(null, form({ token, password: newPw }));
+        return { done: false, message: r?.message ?? '' };
+      } catch (err) {
+        if (redirected(err)) return { done: true, message: '' };
+        throw err;
+      }
+    };
+    const READ_OF_CUSTOMER_SIGN_IN = /^select .* from "customers" where "customers"\."email" = /;
+
+    // H1. The reset has found its link and has not yet written; a second device signs in with the old password.
+    const h1 = await makeCustomer('cross-h1@example.com');
+    cookieJar.delete('oc_customer');
+    let insideH1 = { redirected: false, message: '' };
+    let cookieH1 = '';
+    const doneH1 = around('before', /^update "customers" set "password_hash"/, async () => {
+      insideH1 = await customerSignIn('198.51.103.8', h1.row.email);
+      cookieH1 = cookieJar.get('oc_customer') ?? '';
+      cookieJar.delete('oc_customer');
+    });
+    const resetH1 = await reset('203.0.113.75', h1.token);
+    const ranH1 = doneH1();
+    const rowH1 = await customerRow(h1.row.id);
+    check('(setup H1) a customer sign-in with the old password completed between the look-up and the write of a reset', ranH1 && insideH1.redirected && cookieH1 !== '', [ranH1, insideH1]);
+    check('H1: the reset went through and its own browser is signed in', resetH1.done && (await verifyPassword(newPw, rowH1.passwordHash)) && (await getCustomer())?.id === h1.row.id, resetH1);
+    cookieJar.set('oc_customer', cookieH1);
+    check('H1: the session opened with the old password is signed out', (await getCustomer()) === null, [h1.row.tokenVersion, rowH1.tokenVersion]);
+
+    // H2. A sign-in has read the account (old password, old version) and has not yet opened its session; the reset completes.
+    const h2 = await makeCustomer('cross-h2@example.com');
+    cookieJar.delete('oc_customer');
+    let resetH2 = { done: false, message: '' };
+    const doneH2 = around('after', READ_OF_CUSTOMER_SIGN_IN, async () => {
+      resetH2 = await reset('203.0.113.76', h2.token);
+      cookieJar.delete('oc_customer');
+    });
+    await customerSignIn('198.51.103.9', h2.row.email);
+    const ranH2 = doneH2();
+    const rowH2 = await customerRow(h2.row.id);
+    check('(setup H2) a reset completed between the read of the account and the end of a customer sign-in', ranH2 && resetH2.done && (await verifyPassword(newPw, rowH2.passwordHash)), [ranH2, resetH2]);
+    check('H2: the sign-in that crossed it has no valid session', (await getCustomer()) === null, [h2.row.tokenVersion, rowH2.tokenVersion]);
+
+    // I. The customer signs out (it ends every session of the account) while a sign-in has read the account.
+    const i = await makeCustomer('cross-i@example.com');
+    cookieJar.delete('oc_customer');
+    let outI = false;
+    const doneI = around('after', READ_OF_CUSTOMER_SIGN_IN, async () => {
+      currentIp = '203.0.113.77';
+      await createSession('customer', i.row.id, i.row.tokenVersion);
+      await logoutCustomer().catch((err) => {
+        if (!redirected(err)) throw err;
+        outI = true;
+      });
+      cookieJar.delete('oc_customer');
+    });
+    await customerSignIn('198.51.103.10', i.row.email);
+    const ranI = doneI();
+    const rowI = await customerRow(i.row.id);
+    check('(setup I) a customer sign-out completed between the read of the account and the end of a sign-in', ranI && outI && rowI.tokenVersion === i.row.tokenVersion + 1, [ranI, outI]);
+    check('I: the sign-in that crossed it has no valid session', (await getCustomer()) === null, [i.row.tokenVersion, rowI.tokenVersion]);
+
+    cookieJar.delete('oc_customer');
+    await db.delete(customers).where(inArray(customers.id, [h1.row.id, h2.row.id, i.row.id]));
+    currentIp = '203.0.113.1';
+    await createSession('admin', admin.id, admin.tokenVersion);
+  }
+
   console.log('Registration does not tell who has an account; activation');
   {
     const { customers } = await import('../src/lib/db/schema');
