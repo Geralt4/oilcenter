@@ -7,6 +7,7 @@ import { StoreLocation } from '@/components/store/store-location';
 import { TrustBadges } from '@/components/store/trust-badges';
 import { buttonClass } from '@/components/ui/button';
 import { getBrands } from '@/lib/catalog';
+import { ordersOpen } from '@/lib/commerce-flag';
 import { BRANDS_ON_SHELF } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
 
@@ -79,7 +80,7 @@ export default async function AboutPage() {
 
       <section className="steel mt-14 rounded-3xl p-6 text-white sm:p-10">
         <h2 className="display text-3xl sm:text-4xl">Στο κατάστημα θα βρείτε πολύ περισσότερα</h2>
-        <p className="mt-3 max-w-2xl text-ink-200">Το ηλεκτρονικό κατάστημα δείχνει μόνο ένα μέρος της γκάμας μας. Αν δεν βρίσκετε κάτι εδώ, καλέστε μας — πιθανότατα το έχουμε στο ράφι.</p>
+        <p className="mt-3 max-w-2xl text-ink-200">{ordersOpen(settings.storefront) ? 'Το ηλεκτρονικό κατάστημα' : 'Ο ιστότοπος'} δείχνει μόνο ένα μέρος της γκάμας μας. Αν δεν βρίσκετε κάτι εδώ, καλέστε μας — πιθανότατα το έχουμε στο ράφι.</p>
         <div className="mt-8 grid gap-8 md:grid-cols-3">
           {IN_STORE.map((group) => (
             <div key={group.title}>
