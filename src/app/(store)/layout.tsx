@@ -53,7 +53,7 @@ export default async function StoreLayout({ children }: { children: React.ReactN
         Μετάβαση στο περιεχόμενο
       </a>
       <Header settings={settings} tree={tree} brands={brands} customerName={customer ? customer.firstName || 'Λογαριασμός' : null} canOrder={config.canOrder} adminPreview={config.adminTestOrders} />
-      <main id="main" className="pb-20 md:pb-0">
+      <main id="main">
         {children}
       </main>
       <Footer settings={settings} tree={tree} canOrder={config.canOrder} cardProviderConfigured={config.cardProviderConfigured} />
