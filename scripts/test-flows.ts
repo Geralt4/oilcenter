@@ -127,6 +127,60 @@ async function main() {
     }
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await context.newPage();
+
+    console.log('Storefront on a phone in catalogue mode');
+    const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const phone = await phoneContext.newPage();
+    await phone.goto(`${base}/products`);
+    await phone.getByRole('region', { name: 'Ενημέρωση για cookies' }).getByRole('button', { name: 'Εντάξει' }).click();
+    const privacyLink = phone.locator('footer').getByRole('link', { name: 'Απόρρητο', exact: true });
+    check('the privacy link can be tapped at the bottom of the phone viewport', await privacyLink.evaluate((link) => {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+      const { x, y, width, height } = link.getBoundingClientRect();
+      return document.elementFromPoint(x + width / 2, y + height / 2) === link;
+    }));
+
+    const filterButton = phone.getByRole('button', { name: 'Φίλτρα', exact: true });
+    const filterDialog = phone.getByRole('dialog', { name: 'Φίλτρα' });
+    const focusIsInside = () => filterDialog.evaluate((el) => el.contains(document.activeElement));
+    await filterButton.click();
+    await filterDialog.waitFor({ timeout: 10_000 });
+    check('opening the filter sheet moves focus into the dialog', await focusIsInside());
+    await phone.keyboard.press('Shift+Tab');
+    let trapped = await focusIsInside();
+    for (let i = 0; i < 10; i++) {
+      await phone.keyboard.press('Tab');
+      trapped = (await focusIsInside()) && trapped;
+    }
+    check('Tab and Shift+Tab keep focus inside the filter sheet', trapped);
+    const filterScroll = filterDialog.locator('.overflow-y-auto');
+    const scrollFocused = await filterScroll.evaluate((el: HTMLElement) => {
+      // Firefox can focus a scroll container during Tab navigation.
+      el.tabIndex = -1;
+      el.focus();
+      return el === document.activeElement;
+    });
+    await phone.keyboard.press('Tab');
+    check('Tab from the filter scroll container reaches a control inside it', scrollFocused && await filterScroll.evaluate((el) => {
+      const focused = document.activeElement;
+      return focused instanceof HTMLElement && focused !== el && el.contains(focused) && focused.tabIndex >= 0;
+    }));
+    await phone.keyboard.press('Escape');
+    check('Escape closes the filter sheet', await filterDialog.waitFor({ state: 'hidden', timeout: 10_000 }).then(() => true, () => false));
+    check('closing the filter sheet returns focus to the filter button', await filterButton.evaluate((el) => el === document.activeElement));
+
+    const orderLink = await phoneContext.request.get(`${base}/order/OC-10001?t=aaaaaaaaaaaaaaaa`, { maxRedirects: 0 });
+    const orderLocation = orderLink.headers().location;
+    check('a direct order link redirects home in catalogue mode', orderLink.status() === 307 && (orderLocation === '/' || orderLocation === `${base}/`), { status: orderLink.status(), location: orderLocation });
+
+    const descriptions = [];
+    for (const route of ['/', '/terms', '/privacy', '/cookies']) {
+      await phone.goto(`${base}${route}`);
+      descriptions.push(await phone.locator('meta[name="description"]').getAttribute('content', { timeout: 10_000 }).catch(() => null));
+    }
+    check('the three legal pages have their own descriptions, distinct from the home page', descriptions.every(Boolean) && new Set(descriptions).size === 4, descriptions);
+    await phoneContext.close();
+
     /**
      * A code for a step that has not been spent yet. Every accepted code burns its 30-second step, so
      * a second code has to wait for the next step rather than reuse a step the account already used.
@@ -385,14 +439,14 @@ async function main() {
       check('…and the history shows the resend', (await page.locator('main').innerText()).includes('Επαναποστολή e-mail από διαχειριστή: στάλθηκαν 1 από 1.'));
     }
 
-    console.log('Orders that wait too long, and the transfer deadline');
+    console.log('Orders that wait too long, and late bank transfers');
     {
       const { orders } = await import('../src/lib/db/schema');
       const person = { email: 'buyer@example.com', phone: '6900000000', firstName: 'Τεστ', lastName: 'Αγοραστής', shippingMethod: 'courier' as const, subtotalCents: 1999, totalCents: 1999, isTest: false };
       const DAY = 24 * 60 * 60 * 1000;
       const [waiting] = await db.insert(orders).values({ ...person, number: 'OC-FLOWS-WAIT', accessToken: 'flows-wait-token', paymentMethod: 'cod', createdAt: new Date(Date.now() - 8 * DAY) }).returning();
       await db.insert(orders).values({ ...person, number: 'OC-FLOWS-FRESH', accessToken: 'flows-fresh-token', paymentMethod: 'cod', createdAt: new Date(Date.now() - 2 * DAY) });
-      const [transfer] = await db.insert(orders).values({ ...person, number: 'OC-FLOWS-BANK', accessToken: 'flows-bank-token', paymentMethod: 'bank_transfer', createdAt: new Date(Date.now() - 1 * DAY) }).returning();
+      await db.insert(orders).values({ ...person, number: 'OC-FLOWS-BANK', accessToken: 'flows-bank-token', paymentMethod: 'bank_transfer', createdAt: new Date(Date.now() - 1 * DAY) });
 
       await page.goto(`${base}/admin`);
       const box = page.locator('section', { has: page.getByRole('heading', { name: /Παραγγελίες σε αναμονή πάνω από 7 ημέρες/ }) });
@@ -433,11 +487,6 @@ async function main() {
       await delay(800);
       await page.goto(`${base}/admin`);
       check('«Το χειρίστηκα» clears it: the row is gone and the order is no longer flagged', (await page.getByRole('heading', { name: 'Πληρωμές που θέλουν έλεγχο' }).count()) === 0 && (await db.select().from(orders).where(eq(orders.id, expired.id)))[0]!.paymentFlag === null);
-
-      // the buyer is told up front (order page)
-      await page.goto(`${base}/order/${transfer.number}?t=${transfer.accessToken}`);
-      const orderText = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
-      check('a transfer order page says it is cancelled automatically after 5 days, with the date', orderText.includes('Αν η κατάθεση δεν εισπραχθεί μέσα σε 5 ημέρες (έως') && orderText.includes('η παραγγελία ακυρώνεται αυτόματα'), orderText.slice(0, 300));
     }
 
     console.log('Edits typed while a save is in flight');
