@@ -41,7 +41,7 @@ export function Header({ settings, tree, brands, customerName, canOrder, adminPr
           ) : (
             <>
               Η ιστοσελίδα ετοιμάζεται — οι τιμές είναι ενδεικτικές. Για τιμές και διαθεσιμότητα καλέστε στο{' '}
-              <a href={telHref(shop.phone)} className="tabular font-semibold whitespace-nowrap underline underline-offset-2">{shop.phone}</a>.
+              <a href={telHref(shop.phone)} className="tabular font-semibold whitespace-nowrap underline underline-offset-2 focus-visible:outline-white">{shop.phone}</a>.
             </>
           )}
         </div>
