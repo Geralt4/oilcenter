@@ -234,6 +234,7 @@ export async function resetPassword(_prev: FormState, formData: FormData): Promi
 }
 
 export async function updateProfile(_prev: FormState, formData: FormData): Promise<FormState> {
+  if (!(await accountsAvailable())) return { ok: false, message: 'Οι λογαριασμοί πελατών θα ανοίξουν μαζί με τις online παραγγελίες.' };
   const me = await requireCustomer();
   const text = (max: number) => z.string().trim().max(max);
   const parsed = z

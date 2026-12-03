@@ -21,7 +21,7 @@ async function main() {
   process.env.COMMERCE_ENABLED = 'false';
   dir = await cloneDatabase('oc-sec-');
   const { eq, sql } = await import('drizzle-orm');
-  const { db } = await import('../src/lib/db');
+  const { client, db } = await import('../src/lib/db');
   const { orders } = await import('../src/lib/db/schema');
   const { DEFAULT_SETTINGS } = await import('../src/lib/settings');
   const { commerceEnabled } = await import('../src/lib/commerce-flag');
@@ -35,6 +35,18 @@ async function main() {
 
   console.log('Commerce switch (COMMERCE_ENABLED=false)');
   check('flag reads as disabled', commerceEnabled() === false);
+
+  const { POST: postCart } = await import('../src/app/api/cart/route');
+  const cartRequest = new Request('http://localhost/api/cart', { method: 'POST', body: 'not JSON' });
+  const rateLimitsBefore = (await client.execute('select * from rate_limits order by 1')).rows;
+  const cart = await postCart(cartRequest);
+  const cartBody = await cart.json();
+  check('posting a cart returns 503 commerce_disabled before reading the body', cart.status === 503 && cartBody.error === 'commerce_disabled' && !cartRequest.bodyUsed, { status: cart.status, body: cartBody });
+  check('a closed cart request leaves the rate-limit table untouched', JSON.stringify((await client.execute('select * from rate_limits order by 1')).rows) === JSON.stringify(rateLimitsBefore));
+
+  const { checkCoupon } = await import('../src/app/(store)/checkout/actions');
+  const coupon = await checkCoupon('CATALOGUE', []);
+  check('checking a coupon is refused while ordering is closed', coupon.coupon === null && coupon.error === 'Οι online παραγγελίες δεν είναι διαθέσιμες αυτή τη στιγμή.', coupon);
 
   const base = {
     email: 'buyer@example.com', phone: '6900000000', firstName: 'Τεστ', lastName: 'Αγοραστής', shippingMethod: 'courier' as const, paymentMethod: 'cod' as const,
@@ -63,6 +75,9 @@ async function main() {
   });
   check('a real order exists in the database', (await db.select().from(orders).where(eq(orders.isTest, false))).length === 1);
   check('accountsAvailable stays false with a real order present (no history escape)', (await accountsAvailable()) === false);
+  const { updateProfile } = await import('../src/app/(store)/account/actions');
+  const profile = await updateProfile(null, new FormData());
+  check('updating a profile is refused before looking up the customer', profile?.ok === false && profile.message === 'Οι λογαριασμοί πελατών θα ανοίξουν μαζί με τις online παραγγελίες.', profile);
 
   console.log('Public form size guard');
   const { formTooBig } = await import('../src/lib/form-size');
@@ -88,7 +103,6 @@ async function main() {
   const otherAccount = await rateLimit('login:9.9.9.9:other@example.com', 8, 15 * 60 * 1000);
   check('per-account budget is independent of the IP pool', otherAccount.ok, otherAccount);
   // The counter is in SQLite: inspect the row directly (raw keys are hashed, never stored).
-  const { client } = await import('../src/lib/db');
   // a counter that only failures move: peeking spends nothing, and the limit trips exactly when it is reached
   const { peekLimit } = await import('../src/lib/rate-limit');
   check('peeking at an untouched counter is allowed', (await peekLimit('peek:untouched', 3, 60_000)).ok);
@@ -1010,19 +1024,40 @@ async function main() {
     delete process.env.SMTP_HOST;
     // every file name starts with the time: freeze it, so "the same millisecond" is certain and not a matter of luck
     Date.prototype.toISOString = () => '2026-01-01T00:00:00.000Z';
+    const logs: string[] = [];
+    const warnings: string[] = [];
+    const errors: string[] = [];
+    const { log, warn, error } = console;
+    console.log = (...args: unknown[]) => void logs.push(args.map(String).join(' '));
+    console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(' '));
+    console.error = (...args: unknown[]) => void errors.push(args.map(String).join(' '));
+    const mail = { to: 'same@example.gr', subject: 'ίδιο', html: '<p>ένα</p>' };
+    let results: boolean[];
+    let missing: boolean;
+    let writeFailed: boolean;
+    let files: string[];
     try {
-      const mail = { to: 'same@example.gr', subject: 'ίδιο', html: '<p>ένα</p>' };
-      const results = await Promise.all([sendMail(mail), sendMail({ ...mail, html: '<p>δύο</p>' }), sendMail({ ...mail, html: '<p>τρία</p>' })]);
-      const files = await readdir(path.join(process.env.DATA_DIR, 'outbox'));
-      check('three mails to one address in the same millisecond are all reported as sent', results.every(Boolean), results);
-      check('…and each lands in its own file (none overwritten)', files.length === 3 && new Set(files).size === 3, files);
-      check('…the file name still carries the address', files.every((f) => f.includes('same@example.gr')), files);
+      results = await Promise.all([sendMail(mail), sendMail({ ...mail, html: '<p>δύο</p>' }), sendMail({ ...mail, html: '<p>τρία</p>' })]);
+      files = await readdir(path.join(process.env.DATA_DIR, 'outbox'));
+      missing = await sendMail({ ...mail, to: '' });
+      // Force the write to fail with the recipient-bearing file name in the filesystem error.
+      Date.prototype.toISOString = () => '2026-01-01T00:00:00.000Z'.padEnd(300, '0');
+      writeFailed = !(await sendMail({ ...mail, to: 'john-doe@example.gr' }));
     } finally {
+      console.log = log;
+      console.warn = warn;
+      console.error = error;
       Date.prototype.toISOString = realIso;
       for (const [key, value] of [['DATA_DIR', saved.data], ['RESEND_API_KEY', saved.resend], ['SMTP_HOST', saved.smtp]] as const) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;
       }
     }
+    check('three mails to one address in the same millisecond are all reported as sent', results.every(Boolean), results);
+    check('…and each lands in its own file (none overwritten)', files.length === 3 && new Set(files).size === 3, files);
+    check('…the file name still carries the address', files.every((f) => f.includes('same@example.gr')), files);
+    check('the file-fallback log masks the address and omits the subject', logs.length === 3 && logs.every((line) => line.includes('s***@example.gr') && !line.includes(mail.to) && !line.includes(mail.subject)), logs);
+    check('the no-recipient warning omits the subject and address', !missing && warnings.length === 1 && warnings[0].includes('[mail] no recipient') && !warnings[0].includes(mail.subject) && !warnings[0].includes(mail.to), warnings);
+    check('a failed outbox write masks the address in the diagnostic path', writeFailed && errors.length === 1 && errors[0].includes('__j***@example.gr__') && !/john[-_]doe@example\.gr/i.test(errors[0]), errors);
   }
 
   console.log('SMTP transport and mail failure log');
@@ -1051,10 +1086,11 @@ async function main() {
     check('…without the recipient\'s address', !logged.some((l) => l.includes('customer.name@example.gr')) && logged.some((l) => l.includes('c***@example.gr')), logged);
     check('redactEmail keeps the first letter and the domain only', redactEmail('a@b.gr') === 'a***@b.gr' && redactEmail('no-at-sign') === '***' && redactEmail('') === '***');
 
-    // A mail server that refuses the recipient usually quotes it: that text is logged too, and must not carry the address either.
+    // The transport can echo the recipient or subject in a refusal, so check both in the logged diagnostic text.
     const { redactAddressIn } = await import('../src/lib/email');
     check('redactAddressIn replaces every occurrence, in any letter case, and leaves other text alone', redactAddressIn('550 <Ann.Lee@Example.gr>: rejected; ann.lee@example.gr again', 'ann.lee@example.gr') === '550 <a***@example.gr>: rejected; a***@example.gr again' && redactAddressIn('no address here', 'ann.lee@example.gr') === 'no address here' && redactAddressIn('x', '') === 'x');
     const { createServer } = await import('node:net');
+    const subject = 'Customer.Name';
     const refuser = createServer((socket) => {
       socket.write('220 test ESMTP\r\n');
       let pending = '';
@@ -1065,7 +1101,7 @@ async function main() {
           pending = pending.slice(end + 2);
           if (/^(EHLO|HELO)/i.test(line)) socket.write('250-test\r\n250 OK\r\n');
           else if (/^MAIL FROM/i.test(line) || /^RSET/i.test(line)) socket.write('250 OK\r\n');
-          else if (/^RCPT TO/i.test(line)) socket.write(`550 5.1.1 ${line.slice(8)}: Recipient address rejected\r\n`);
+          else if (/^RCPT TO/i.test(line)) socket.write(`550 5.1.1 ${line.slice(8)}: Recipient address rejected (${subject}; ${subject.toUpperCase()})\r\n`);
           else if (/^QUIT/i.test(line)) socket.end('221 bye\r\n');
         }
       });
@@ -1079,7 +1115,7 @@ async function main() {
     console.error = (...args: unknown[]) => void refusedLog.push(args.map(String).join(' '));
     let refused: boolean;
     try {
-      refused = await sendMail({ to: 'Customer.Name@Example.gr', subject: 'Παραγγελία', html: '<p>x</p>' });
+      refused = await sendMail({ to: 'Customer.Name@Example.gr', subject, html: '<p>x</p>' });
     } finally {
       console.error = realError;
       refuser.close();
@@ -1089,7 +1125,9 @@ async function main() {
     }
     const refusedText = refusedLog.join('\n');
     check('a server that refuses the recipient: the send fails and the refusal is logged', refused === false && /Recipient address rejected/.test(refusedText), refusedText.slice(0, 300));
-    check('…the logged refusal does not contain the address, in any letter case', !/customer\.name@example\.gr/i.test(refusedText) && refusedText.includes('C***@Example.gr'), refusedText.slice(0, 300));
+    check('…the logged refusal does not contain the address, in any letter case', !/customer\.name@example\.gr/i.test(refusedText) && refusedText.includes('550 5.1.1 <C***@Example.gr>'), refusedText.slice(0, 300));
+    check('the failure log omits the subject even when the transport echoes it', logged.every((line) => !line.includes('Παραγγελία')) && !refusedText.includes(subject), [logged, refusedText]);
+    check('the failure log also omits a subject echoed in uppercase', !refusedText.includes(subject.toUpperCase()), refusedText.slice(0, 300));
   }
 
   console.log('Test database guard');

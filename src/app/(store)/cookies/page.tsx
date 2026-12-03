@@ -4,7 +4,11 @@ import { LegalShell } from '@/components/store/legal-shell';
 import { ordersOpen } from '@/lib/commerce-flag';
 import { getSettings } from '@/lib/settings.server';
 
-export const metadata: Metadata = { title: 'Πολιτική cookies', alternates: { canonical: '/cookies' } };
+export const metadata: Metadata = {
+  title: 'Πολιτική cookies',
+  description: 'Τι αποθηκεύει ο ιστότοπος oilcenter.gr στη συσκευή σας, πότε φορτώνεται ο χάρτης της Google και πώς διαχειρίζεστε τα cookies.',
+  alternates: { canonical: '/cookies' },
+};
 
 export default async function CookiesPage() {
   // the cart, the customer account and card payments exist only while the shop takes online orders
@@ -28,7 +32,7 @@ export default async function CookiesPage() {
       <p>Επειδή τα παραπάνω είναι αναγκαία για την υπηρεσία που ζητάτε, δεν απαιτείται συγκατάθεση (άρθρο 4 παρ. 5 Ν. 3471/2006).</p>
 
       <h2>Περιεχόμενο τρίτων</h2>
-      <p>Στις σελίδες «Επικοινωνία», «Το κατάστημα» και στην αρχική σελίδα ενσωματώνεται χάρτης της <strong>Google Maps</strong>. Ο χάρτης <strong>δεν φορτώνεται μόνος του</strong>: εμφανίζεται μόνο αν πατήσετε «Εμφάνιση χάρτη», και η επιλογή σας αποθηκεύεται στη συσκευή σας. Όταν φορτώνεται, η Google ενδέχεται να τοποθετήσει δικά της cookies και να λάβει τη διεύθυνση IP σας, σύμφωνα με τη δική της πολιτική απορρήτου. Οι σύνδεσμοι «Οδηγίες» ανοίγουν την εφαρμογή ή τον ιστότοπο Google Maps.</p>
+      <p>Στις σελίδες «Επικοινωνία», «Το κατάστημα» και στην αρχική σελίδα ενσωματώνεται χάρτης της <strong>Google Maps</strong>. Ο χάρτης <strong>δεν φορτώνεται μόνος του</strong>: εμφανίζεται μόνο αν πατήσετε «Εμφάνιση χάρτη», και η επιλογή σας αποθηκεύεται στη συσκευή σας. Με το κουμπί «Απόκρυψη χάρτη», επάνω στον χάρτη, ο χάρτης κλείνει και η αποθηκευμένη επιλογή σας διαγράφεται. Όταν φορτώνεται, η Google ενδέχεται να τοποθετήσει δικά της cookies και να λάβει τη διεύθυνση IP σας, σύμφωνα με τη δική της πολιτική απορρήτου. Οι σύνδεσμοι «Οδηγίες» ανοίγουν την εφαρμογή ή τον ιστότοπο Google Maps.</p>
       {selling && <p>Κατά την πληρωμή με κάρτα μεταφέρεστε στον ιστότοπο του παρόχου πληρωμών, ο οποίος χρησιμοποιεί τα δικά του cookies.</p>}
 
       <h2>Πώς τα διαχειρίζεστε</h2>

@@ -2,13 +2,14 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Heart, Menu, Navigation, Phone, User, X } from 'lucide-react';
 import { CategoryIcon } from '@/components/category-icon';
 import { Logo } from '@/components/logo';
 import { SocialLinks } from '@/components/store/social-links';
 import { useStoreConfig } from '@/components/store/store-context';
+import { useModal } from '@/components/ui/use-modal';
 import type { BrandWithCount, CategoryNode } from '@/lib/catalog';
 import { mapsDirectionsUrl, type ShopSettings } from '@/lib/settings';
 import { cn, telHref } from '@/lib/utils';
@@ -23,30 +24,7 @@ export function MobileNav({ tree, brands, shop, customerName }: Props) {
   const open = openedAt === pathname;
   const setOpen = (next: boolean) => setOpenedAt(next ? pathname : null);
   const [expanded, setExpanded] = useState<number | 'brands' | null>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    // The panel lives at the end of <body>, so tabbing out of the button would otherwise land on
-    // the header behind the overlay: move into the panel on open and hand focus back on close.
-    const previous = document.activeElement as HTMLElement | null;
-    panelRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpenedAt(null);
-    document.addEventListener('keydown', onKey);
-    // The drawer is lg:hidden, so growing past that breakpoint (rotating a tablet, dragging a
-    // window wider) would hide it with the menu still open and the body still locked: close it.
-    const desktop = window.matchMedia('(min-width: 64rem)'); // Tailwind's lg
-    const onDesktop = () => desktop.matches && setOpenedAt(null);
-    desktop.addEventListener('change', onDesktop);
-    const { overflow } = document.body.style;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      desktop.removeEventListener('change', onDesktop);
-      document.body.style.overflow = overflow;
-      previous?.focus?.();
-    };
-  }, [open]);
+  const panelRef = useModal(open, () => setOpen(false));
 
   return (
     <>

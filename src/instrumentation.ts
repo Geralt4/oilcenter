@@ -83,11 +83,14 @@ export async function register() {
   // Mails that follow a payment are saved with it and sent right after; this sweep sends the ones that did not go out (the
   // process died in between, or the mail service was down). Each mail waits 1, 5, 15 and 60 minutes and then an hour between
   // attempts, and is given up at the 27th failure, about a day after the first (payments/mail-delivery.ts).
+  // The sweep is paused while commerce is disabled because it only handles order mail.
   const { deliverPendingMail } = await import('@/lib/payments/mail-delivery');
-  const sweepMail = () =>
+  const sweepMail = () => {
+    if (!commerceEnabled()) return;
     deliverPendingMail()
       .then((sent) => sent > 0 && console.log(`[mail] sent ${sent} queued payment mail(s)`))
       .catch((err) => console.error('[mail] sweep of queued payment mail failed', err instanceof Error ? err.message : err));
+  };
   setTimeout(sweepMail, 90_000).unref();
   setInterval(sweepMail, 10 * 60 * 1000).unref();
 }

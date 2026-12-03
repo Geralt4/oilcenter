@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { resolveCartLines } from '@/lib/catalog';
+import { commerceEnabled } from '@/lib/commerce-flag';
 import { readJsonLimited } from '@/lib/form-size';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
 
@@ -10,6 +11,7 @@ const Body = z.object({
 
 /** Re-prices a browser cart against the database. The response is what the drawer / cart page display. */
 export async function POST(request: Request) {
+  if (!commerceEnabled()) return NextResponse.json({ error: 'commerce_disabled' }, { status: 503 });
   const limited = await rateLimit(`cart:${await clientIp()}`, 60, 5 * 60 * 1000);
   if (!limited.ok) return NextResponse.json({ error: 'too_many_requests' }, { status: 429, headers: { 'Retry-After': String(limited.retryAfterSec) } });
 

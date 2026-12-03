@@ -741,6 +741,23 @@ async function main() {
     await run(s12, 'S12');
     await run(s13, 'S13');
     await run(s14, 'S14');
+
+    console.log('Bank transfer deadline');
+    // The customer's order page is available only in the commerce-enabled browser suite.
+    const [transfer] = await db.insert(orders).values({
+      number: 'OC-FLOWS-BANK', accessToken: 'flows-bank-token', paymentMethod: 'bank_transfer',
+      email: 'buyer@example.com', phone: '6900000000', firstName: 'Τεστ', lastName: 'Αγοραστής',
+      shippingMethod: 'courier', subtotalCents: 1999, totalCents: 1999, isTest: false,
+      createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+    }).returning();
+    const { ctx, page } = await newPage();
+    try {
+      await page.goto(`${base}/order/${transfer.number}?t=${transfer.accessToken}`);
+      const orderText = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+      check('a transfer order page says it is cancelled automatically after 5 days, with the date', orderText.includes('Αν η κατάθεση δεν εισπραχθεί μέσα σε 5 ημέρες (έως') && orderText.includes('η παραγγελία ακυρώνεται αυτόματα'), orderText.slice(0, 300));
+    } finally {
+      await ctx.close();
+    }
   } finally {
     await browser?.close().catch(() => undefined);
     if (server && server.exitCode === null) {

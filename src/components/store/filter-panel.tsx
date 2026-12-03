@@ -1,8 +1,9 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useState, useTransition } from 'react';
+import { useState, useTransition } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
+import { useModal } from '@/components/ui/use-modal';
 import { FACET_TITLES } from '@/lib/approvals';
 import type { FacetOption, Listing, SortKey } from '@/lib/catalog';
 import { cn } from '@/lib/utils';
@@ -201,15 +202,7 @@ export function FilterSidebar({ facets, activeCount, ...hidden }: Omit<Props, 't
 /** Phones / tablets: a toolbar button that opens a bottom sheet. */
 export function MobileFilters({ facets, total, activeCount, ...hidden }: Props) {
   const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    const { overflow } = document.body.style;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = overflow;
-    };
-  }, [open]);
+  const panelRef = useModal(open, () => setOpen(false));
 
   return (
     <>
@@ -222,7 +215,7 @@ export function MobileFilters({ facets, total, activeCount, ...hidden }: Props) 
       {open && (
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Φίλτρα">
           <button type="button" aria-label="Κλείσιμο φίλτρων" onClick={() => setOpen(false)} className="animate-fade-in absolute inset-0 h-full w-full cursor-default bg-ink-950/55" />
-          <div className="animate-slide-up absolute inset-x-0 bottom-0 flex max-h-[88dvh] flex-col rounded-t-3xl bg-white">
+          <div ref={panelRef} tabIndex={-1} className="animate-slide-up absolute inset-x-0 bottom-0 flex max-h-[88dvh] flex-col rounded-t-3xl bg-white outline-none">
             <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-5">
               <h2 className="display text-xl">Φίλτρα</h2>
               <div className="flex items-center gap-3">

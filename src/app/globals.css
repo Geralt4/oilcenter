@@ -43,6 +43,7 @@
 
   --color-paper: #f7f6f2;
   --color-line: #e6e3dc;
+  --color-focus: #b86a06;
 
   --shadow-tile: 0 1px 2px rgb(17 20 26 / 0.04), 0 8px 24px -12px rgb(17 20 26 / 0.12);
   --shadow-lift: 0 2px 4px rgb(17 20 26 / 0.06), 0 18px 40px -16px rgb(17 20 26 / 0.22);
@@ -106,7 +107,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-oil-500);
+    outline: 2px solid var(--color-focus);
     outline-offset: 2px;
     border-radius: 4px;
   }
@@ -192,7 +193,7 @@
   .field:hover { border-color: var(--color-ink-300); }
   .field:focus {
     outline: none;
-    border-color: var(--color-oil-500);
+    border-color: var(--color-focus);
     box-shadow: 0 0 0 3px rgb(242 163 11 / 0.22);
   }
   .field[aria-invalid='true'] {

@@ -5,7 +5,11 @@ import { ordersOpen } from '@/lib/commerce-flag';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
 
-export const metadata: Metadata = { title: 'Πολιτική απορρήτου', alternates: { canonical: '/privacy' } };
+export const metadata: Metadata = {
+  title: 'Πολιτική απορρήτου',
+  description: 'Ποια προσωπικά δεδομένα συλλέγει το Oil Center, για ποιον σκοπό, για πόσο τα κρατά και ποια είναι τα δικαιώματά σας.',
+  alternates: { canonical: '/privacy' },
+};
 
 export default async function PrivacyPage() {
   const { shop, storefront } = await getSettings();

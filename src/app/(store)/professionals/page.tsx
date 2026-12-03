@@ -23,12 +23,13 @@ export const metadata: Metadata = {
 export default async function ProfessionalsPage() {
   const [{ shop, storefront, shipping }, brands] = await Promise.all([getSettings(), getBrands()]);
   if (!storefront.b2bPage) notFound();
+  const selling = ordersOpen(storefront);
 
   const points = [
     { icon: Boxes, title: `${Math.max(BRANDS_ON_SHELF, brands.length)}+ μάρκες από ένα σημείο`, text: 'Λάδια κινητήρα, βαλβολίνες, ATF, αντιψυκτικά, υγρά φρένων, πρόσθετα και σπρέι.' },
-    { icon: PackageSearch, title: 'Και ό,τι δεν βλέπετε στο site', text: 'Το ηλεκτρονικό κατάστημα δείχνει ένα μέρος της γκάμας. Ζητήστε μας συγκεκριμένο προϊόν, προδιαγραφή ή συσκευασία.' },
+    { icon: PackageSearch, title: 'Και ό,τι δεν βλέπετε στο site', text: `${selling ? 'Το ηλεκτρονικό κατάστημα' : 'Ο ιστότοπος'} δείχνει ένα μέρος της γκάμας. Ζητήστε μας συγκεκριμένο προϊόν, προδιαγραφή ή συσκευασία.` },
     // delivery is promised only while the shop really takes online orders (catalogue mode otherwise)
-    ordersOpen(storefront) && shipping.courierEnabled
+    selling && shipping.courierEnabled
       ? { icon: Truck, title: 'Παραλαβή ή αποστολή', text: `Από το κατάστημα στη ${shop.street} ή με courier σε όλη την Ελλάδα.` }
       : { icon: Truck, title: 'Παραλαβή από το κατάστημα', text: `Στη ${shop.street}.` },
   ];

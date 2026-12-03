@@ -84,10 +84,12 @@ export function redactEmail(address: string): string {
   return at < 1 ? '***' : `${address[0]}***${address.slice(at)}`;
 }
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /** The same for a text that may quote the address (a mail server's refusal often does): every occurrence, in any letter case. */
 export function redactAddressIn(text: string, address: string): string {
   if (!address) return text;
-  return text.replace(new RegExp(address.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), redactEmail(address));
+  return text.replace(new RegExp(escapeRegExp(address), 'gi'), redactEmail(address));
 }
 
 // one transport per set of options: a changed SMTP setting (or a test) gets a fresh one
@@ -103,9 +105,10 @@ function smtp(): Transporter | null {
 export async function sendMail(mail: Mail): Promise<boolean> {
   // no recipient (no ORDERS_NOTIFY_EMAIL and no shop e-mail yet): the record is already saved, the mail is simply not sent
   if (!mail.to) {
-    console.warn(`[mail] no recipient for "${mail.subject}" — set the shop e-mail in Ρυθμίσεις or ORDERS_NOTIFY_EMAIL`);
+    console.warn('[mail] no recipient — set the shop e-mail in Ρυθμίσεις or ORDERS_NOTIFY_EMAIL');
     return false;
   }
+  const fileAddress = mail.to.replace(/[^a-z0-9@.]+/gi, '_');
   try {
     if (resendKey()) {
       await sendWithResend(mail);
@@ -119,17 +122,19 @@ export async function sendMail(mail: Mail): Promise<boolean> {
     const dir = path.resolve(process.env.DATA_DIR || './data', 'outbox');
     await mkdir(dir, { recursive: true });
     // a random part: two mails to one address within the same millisecond (a customer and the shop on the same address) must not share a file
-    const file = `${new Date().toISOString().replace(/[:.]/g, '-')}__${mail.to.replace(/[^a-z0-9@.]+/gi, '_')}__${randomBytes(3).toString('hex')}.html`;
+    const file = `${new Date().toISOString().replace(/[:.]/g, '-')}__${fileAddress}__${randomBytes(3).toString('hex')}.html`;
     // to/subject are free text (a contact form's subject line reaches the subject): escape them so a "-->"
     // inside cannot close the comment early and inject markup into the outbox file.
     const comment = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     await writeFile(path.join(dir, file), `<!-- to: ${comment(mail.to)} | subject: ${comment(mail.subject)} -->\n${mail.html}`, { flag: 'wx' });
-    console.log(`[mail] no mail service configured → wrote ${path.join('outbox', file)} ("${mail.subject}")`);
+    console.log(`[mail] no mail service configured → wrote an outbox file for ${redactEmail(mail.to)}`);
     return true;
   } catch (err) {
-    // the error text is logged too, but a refusal usually quotes the recipient: it goes through the same redaction
+    // Errors can quote the recipient in an outbox path or a refusal. Mask both forms before replacing an overlapping subject.
     const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
-    console.error(`[mail] failed to send "${mail.subject}" to ${redactEmail(mail.to)}:`, redactAddressIn(detail, mail.to));
+    const masked = redactAddressIn(redactAddressIn(detail, mail.to), fileAddress);
+    const safeDetail = mail.subject ? masked.replace(new RegExp(escapeRegExp(mail.subject), 'gi'), '[redacted]') : masked;
+    console.error(`[mail] failed to send to ${redactEmail(mail.to)}:`, safeDetail);
     return false;
   }
 }

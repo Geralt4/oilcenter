@@ -24,7 +24,7 @@ export function Footer({ settings, tree, canOrder, cardProviderConfigured }: { s
   const { shop } = settings;
   const services = shopServices(settings, cardProviderConfigured);
   return (
-    <footer className="steel mt-20 text-ink-300">
+    <footer className="steel mt-20 text-ink-300 max-md:pb-[calc(--spacing(15)+1px+env(safe-area-inset-bottom))]">
       <div className="container-page grid gap-10 py-14 md:grid-cols-2 lg:grid-cols-[1.3fr_1fr_1fr_1.2fr]">
         <div>
           <Logo tone="light" since={shop.foundedYear} />
