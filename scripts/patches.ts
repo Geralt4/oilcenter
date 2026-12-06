@@ -5,6 +5,7 @@ import { brands, productImages, products, settings, variants } from '../src/lib/
 import { DEFAULT_SETTINGS, type ShopSettings } from '../src/lib/settings';
 import { saveSettingsGroup } from '../src/lib/settings.server';
 import { pruneDeadTargets } from '../src/lib/discount-cleanup';
+import { hasLabelElements } from '../src/lib/ghs';
 import { savePatchProblems } from '../src/lib/patch-problems';
 import { applyHazardLabels, applyManufacturerSpecs } from './manufacturer-data';
 
@@ -166,6 +167,64 @@ async function linkToyotaSizePhotos(): Promise<string> {
   return `${linked} sizes linked to their photo`;
 }
 
+/**
+ * Two live products carried the «Τίτλος για Google» and «Περιγραφή για Google» of a neighbouring product (found by the
+ * pre-launch crawl of 06.12.2026): the texts were pasted into the wrong product in the admin. Each text listed here is
+ * the neighbour's, word for word.
+ */
+export const COPIED_GOOGLE_TEXTS = [
+  {
+    slug: 'selenia-wr-pure-energy-5w-30',
+    title: 'Selenia WR Forward 0W-30 Συνθετικό Λάδι Diesel | Oilcenter.gr',
+    description: 'Αγοράστε online Selenia WR Forward 0W-30 συνθετικό λάδι κινητήρων diesel με προστασία DPF. Άμεση αποστολή από το Oilcenter.gr στη Θεσσαλονίκη.',
+  },
+  {
+    slug: 'valvoline-gear-oil-75w-80',
+    title: 'Valvoline Gear Oil 75W-80 RPC 1L Βαλβολίνη Κιβωτίου | Oilcenter.gr',
+    description: 'Αγοράστε online Valvoline Gear Oil 75W-80 RPC 1L βαλβολίνη για Renault, Peugeot & Citroën. Άμεση αποστολή και εξαιρετικές τιμές από το Oilcenter.gr στη Θεσσαλονίκη.',
+  },
+] as const;
+
+/**
+ * Empties those two fields, so the product page builds its title and description from the product's own name again.
+ * A field is emptied only while it still holds the neighbour's text: one the owner has corrected since is kept.
+ */
+async function clearCopiedGoogleTexts(): Promise<string> {
+  const out: string[] = [];
+  for (const wrong of COPIED_GOOGLE_TEXTS) {
+    const [product] = await db.select({ id: products.id, metaTitle: products.metaTitle, metaDescription: products.metaDescription }).from(products).where(eq(products.slug, wrong.slug));
+    if (!product) {
+      out.push(`${wrong.slug}: product not found`);
+      continue;
+    }
+    const title = product.metaTitle?.trim() === wrong.title;
+    const description = product.metaDescription?.trim() === wrong.description;
+    if (title || description) await db.update(products).set({ ...(title && { metaTitle: null }), ...(description && { metaDescription: null }) }).where(eq(products.id, product.id));
+    out.push(`${wrong.slug}: ${[title && 'title', description && 'description'].filter(Boolean).join(' and ') || 'nothing'} cleared`);
+  }
+  return out.join(' · ');
+}
+
+/** The safety data sheet link of AVISTA pulse EVO 2 STROKE: the manufacturer's site answers 404 for it (checked 06.12.2026). */
+export const DEAD_SDS_LINK = {
+  slug: 'avista-pulse-evo-2-stroke',
+  url: 'https://www.avista-lubes.de/fileadmin/avista/Produkte/pulse_EVO/pulse_EVO_2Stroke/150108_SDB_AVISTA_pulse_EVO_2_STROKE_en_1_3.pdf',
+} as const;
+
+/**
+ * Takes that link off the product page, where it opened an error page. The label elements (signal word, pictograms,
+ * statements) and the «confirmed» mark stay as they are; a link the owner has replaced since is kept. A hazard card
+ * that held nothing but the link becomes empty, as it would when saved from the admin form (lib/ghs.ts → buildHazard).
+ */
+async function removeDeadSdsLink(): Promise<string> {
+  const [product] = await db.select({ id: products.id, hazard: products.hazard }).from(products).where(eq(products.slug, DEAD_SDS_LINK.slug));
+  if (!product) return 'product not found';
+  if (product.hazard?.sdsUrl?.trim() !== DEAD_SDS_LINK.url) return 'nothing to change';
+  const { sdsUrl: _dead, ...rest } = product.hazard;
+  await db.update(products).set({ hazard: rest.none || hasLabelElements(rest) ? rest : null }).where(eq(products.id, product.id));
+  return 'dead safety data sheet link removed; a new one can be entered in the product editor';
+}
+
 /*
  * One-time DATA patches for existing databases. Runs at start-up after the migrations and the seed (see Dockerfile).
  * The hosted database lives on a volume and is never re-seeded, so this is how a data change rides along with a deploy.
@@ -211,6 +270,10 @@ export const PATCHES: Patch[] = [
   // Coupons and sales that kept ids of products/brands/categories deleted before the delete cleanup existed: strip them, and switch
   // off any that end up limited to nothing (they would silently become whole-shop discounts the next time they are saved).
   { id: '2026-10-19-discount-dead-targets', run: pruneDeadTargetsPatch },
+  // Two products showed a neighbour's title and description in Google's fields: emptied, so their own name is used.
+  { id: '2026-12-06-copied-google-texts', run: clearCopiedGoogleTexts },
+  // One safety data sheet link answers 404 at the manufacturer: taken off the product page.
+  { id: '2026-12-06-dead-sds-link', run: removeDeadSdsLink },
 ];
 
 const KEY = 'dataPatches';
