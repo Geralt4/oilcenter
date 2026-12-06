@@ -9,7 +9,7 @@ import { parseSpecLine } from '@/lib/approvals';
 import { effectiveAvailability } from '@/lib/availability';
 import { BASE_TYPE_LABELS, getCategoryTrailById, getProductBySlug, getRelatedProducts, viscositySlug, type ProductDetail } from '@/lib/catalog';
 import { ordersOpen } from '@/lib/commerce-flag';
-import { jsonLdString, OG_BASE, OG_IMAGE, productJsonLd, withoutShopName } from '@/lib/seo';
+import { jsonLdString, OG_BASE, OG_IMAGE, productGoogleDescription, productJsonLd, withoutShopName } from '@/lib/seo';
 import { getSettings } from '@/lib/settings.server';
 import { formatWeight } from '@/lib/utils';
 
@@ -23,7 +23,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const sizes = product.variants.map((v) => v.label).join(', ');
   return {
     title: withoutShopName(product.metaTitle) || `${fullName}${sizes ? ` (${sizes})` : ''}`,
-    description: product.metaDescription || `${fullName}: ${product.shortDescription ?? ''} ${ordersOpen(storefront) ? 'Αγορά online ή παραλαβή από το Oil Center στη Θεσσαλονίκη.' : 'Στο Oil Center, Θεσσαλονίκη.'}`.trim(),
+    description: productGoogleDescription({ fullName, shortDescription: product.shortDescription, metaDescription: product.metaDescription }, ordersOpen(storefront)),
     alternates: { canonical: `/product/${product.slug}` },
     openGraph: { ...OG_BASE, title: fullName, url: `/product/${product.slug}`, images: [product.images[0] ? { url: product.images[0].url, width: 1000, height: 1000, alt: fullName } : OG_IMAGE] },
   };

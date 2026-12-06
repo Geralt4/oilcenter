@@ -282,6 +282,18 @@ async function main() {
     check('a title that is nothing but the shop, or empty, counts as no saved title', [' | Oilcenter.gr', '', null, undefined].every((t) => withoutShopName(t) === ''));
   }
 
+  console.log('Product description for Google (a saved one is sales text: used only while orders are open)');
+  {
+    const { productGoogleDescription } = await import('../src/lib/seo');
+    const saved = { fullName: 'Castrol EDGE 5W-30 LL', shortDescription: 'Συνθετικό λάδι κινητήρα.', metaDescription: ' Αγοράστε online Castrol EDGE 5W-30 LL. Άμεση αποστολή από το Oilcenter.gr. ' };
+    const none = { ...saved, metaDescription: null };
+    check('orders open: the saved description, trimmed', productGoogleDescription(saved, true) === 'Αγοράστε online Castrol EDGE 5W-30 LL. Άμεση αποστολή από το Oilcenter.gr.', productGoogleDescription(saved, true));
+    check('orders closed: the saved description is not used; the site builds its own sentence', productGoogleDescription(saved, false) === 'Castrol EDGE 5W-30 LL: Συνθετικό λάδι κινητήρα. Στο Oil Center, Θεσσαλονίκη.', productGoogleDescription(saved, false));
+    check('…and that sentence promises neither a purchase nor a delivery', !/αγορ|αποστολ|online/i.test(productGoogleDescription(saved, false)));
+    check('no saved description, orders open: the built sentence with the online purchase', productGoogleDescription(none, true) === 'Castrol EDGE 5W-30 LL: Συνθετικό λάδι κινητήρα. Αγορά online ή παραλαβή από το Oil Center στη Θεσσαλονίκη.', productGoogleDescription(none, true));
+    check('a saved description of spaces counts as none; a product with no short description still gets a sentence', productGoogleDescription({ fullName: 'Motul 300V', shortDescription: null, metaDescription: '  ' }, true).startsWith('Motul 300V:') && productGoogleDescription({ fullName: 'Motul 300V', shortDescription: null, metaDescription: null }, false).endsWith('Στο Oil Center, Θεσσαλονίκη.'));
+  }
+
   console.log('Unconfirmed prices on the product page');
   {
     const { sales } = await import('../src/lib/db/schema');
