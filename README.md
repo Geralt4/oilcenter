@@ -574,6 +574,7 @@ To change a setting:
 
 A new variable goes into the `env` list. A custom domain cannot be registered from the file: add it on Railway first,
 then copy how `railway config pull --json` describes it into the file, or the next apply proposes to delete it.
+(With CLI 5.77.2 the plan does not compare domains at all; the three hostnames are listed anyway, see the comment in the file.)
 
 Known quirk: after the apply the plan keeps listing `build.builder (null → "DOCKERFILE")` and
 `deploy.restartPolicyType (null → "ON_FAILURE")`. Both are in effect on the running deployment
