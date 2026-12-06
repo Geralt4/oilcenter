@@ -30,6 +30,15 @@ export const OG_BASE = { type: 'website', locale: 'el_GR', siteName: 'Oil Center
 /** the card shown when a page has no picture of its own (1200×630, public/shop/share-oilcenter.jpg) */
 export const OG_IMAGE = { url: '/shop/share-oilcenter.jpg', width: 1200, height: 630, alt: 'Oilcenter.gr — Λιπαντικά, πρόσθετα, φροντίδα αυτοκινήτου' } as const;
 
+/**
+ * A product's saved «Τίτλος για Google» without the shop's name at its end. The root layout adds «| Oil Center» to every
+ * title, so a saved title that already ends in «| Oilcenter.gr» named the shop twice (302 of the 317 live products on
+ * 06.12.2026). An empty result means "no saved title": the caller then builds one from the product's name.
+ */
+export function withoutShopName(title: string | null | undefined): string {
+  return (title ?? '').replace(/(?:(?:\s*[|·]\s*|\s+[–—-]\s+)oil\s?center(?:\.gr)?)+\s*$/i, '').trim();
+}
+
 /** schema.org AutoPartsStore — feeds Google's local panel with phone, address, geo and opening hours. */
 export function localBusinessJsonLd(settings: ShopSettings) {
   const { shop } = settings;

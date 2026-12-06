@@ -271,6 +271,17 @@ async function main() {
     await db.delete(products).where(eq(products.id, pp.id));
   }
 
+  console.log('Product title for Google (the layout adds «| Oil Center» to every title)');
+  {
+    const { withoutShopName } = await import('../src/lib/seo');
+    check('a saved title that ends in «| Oilcenter.gr» loses that ending', withoutShopName('Accelerate GF 0W-20 1Lt (Made in Germany) | Oilcenter.gr') === 'Accelerate GF 0W-20 1Lt (Made in Germany)');
+    const endings = ['Castrol EDGE 5W-30 | Oil Center', 'Castrol EDGE 5W-30 · OILCENTER.GR ', 'Castrol EDGE 5W-30 - Oilcenter', 'Castrol EDGE 5W-30 – oilcenter.gr | Oil Center'].map(withoutShopName);
+    check('…in each way it is written, also twice', endings.every((t) => t === 'Castrol EDGE 5W-30'), endings);
+    const kept = ['Motul 8100 X-clean 5W-30 | 5L', 'Oilcenter Special 10W-40', 'Liqui Moly Top Tec 4200 5W-30'];
+    check('a title without the shop at its end stays as typed: a pack after «|», a hyphen inside a name', kept.every((t) => withoutShopName(t) === t), kept.map(withoutShopName));
+    check('a title that is nothing but the shop, or empty, counts as no saved title', [' | Oilcenter.gr', '', null, undefined].every((t) => withoutShopName(t) === ''));
+  }
+
   console.log('Unconfirmed prices on the product page');
   {
     const { sales } = await import('../src/lib/db/schema');
