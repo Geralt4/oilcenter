@@ -56,7 +56,7 @@ All the questions of section 5 are in Greek, with room for each answer, in [`que
 ## 2. Launch day — [dev], about two hours
 - [ ] Attach `www` and the bare domain on Railway, add the CNAME + TXT records at the DNS host, wait for both certificates, set
   `SITE_URL=https://www.oilcenter.gr` and redeploy — the app then redirects the bare domain and the preview address to `www` (`DOMAIN.md` steps 4–7)
-- [ ] Check: old `.html` addresses redirect, bare domain → `www`, canonical links (also on a 404 page), HSTS header, sitemap, robots.txt, phone and map links on a real phone
+- [ ] Check: old `.html` addresses redirect, bare domain → `www`, canonical links (a 404 page has none on purpose: it carries `noindex`), HSTS header, sitemap, robots.txt, phone and map links on a real phone
 - [ ] Switch off demo mode, remove the site password, leave ordering **closed**
 - [ ] Google Search Console: verify the domain, submit the sitemap `→ L3`
 - [ ] Point everything at the site: Google Business Profile, Instagram bio, Skroutz shop profile, a QR code at the counter `→ L2` — without these, two months of traffic will be too thin to read

@@ -2378,6 +2378,54 @@ async function main() {
     await db.update(settings).set({ value: recordedBefore }).where(eq(settings.key, 'dataPatches'));
   }
 
+  console.log('scripts/patches.ts: Google texts copied from another product, and the dead safety data sheet link (06.12.2026)');
+  {
+    const { products } = await import('../src/lib/db/schema');
+    const { PATCHES, COPIED_GOOGLE_TEXTS, DEAD_SDS_LINK } = await import('./patches');
+    const texts = PATCHES.find((p) => p.id === '2026-12-06-copied-google-texts')!;
+    const sds = PATCHES.find((p) => p.id === '2026-12-06-dead-sds-link')!;
+    const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    check('both patches are listed', Boolean(texts && sds));
+
+    // only one of the two products is in the seeded catalogue; the other was added in the admin of the live shop
+    const wrong = COPIED_GOOGLE_TEXTS.find((w) => w.slug === 'valvoline-gear-oil-75w-80')!;
+    const [orig] = await db.select().from(products).where(eq(products.slug, wrong.slug));
+    const google = async () => (await db.select({ metaTitle: products.metaTitle, metaDescription: products.metaDescription }).from(products).where(eq(products.slug, wrong.slug)))[0];
+    check('the seeded catalogue holds the product to test with', Boolean(orig), wrong.slug);
+    await db.update(products).set({ metaTitle: wrong.title, metaDescription: `${wrong.description} ` }).where(eq(products.slug, wrong.slug));
+    const said = await texts.run();
+    check('the neighbour\'s title and description are emptied', equal(await google(), { metaTitle: null, metaDescription: null }), await google());
+    check('…and the outcome names both products, the missing one as not found', said.includes(`${wrong.slug}: title and description cleared`) && said.includes('selenia-wr-pure-energy-5w-30: product not found'), said);
+    const own = { metaTitle: 'Valvoline Gear Oil 75W-80 1L', metaDescription: wrong.description };
+    await db.update(products).set(own).where(eq(products.slug, wrong.slug));
+    await texts.run();
+    check('a title the owner has corrected is kept; the description next to it, still the neighbour\'s, is emptied', equal(await google(), { metaTitle: own.metaTitle, metaDescription: null }), await google());
+    await texts.run();
+    check('a second run changes nothing', equal(await google(), { metaTitle: own.metaTitle, metaDescription: null }), await google());
+    await db.update(products).set({ metaTitle: orig.metaTitle, metaDescription: orig.metaDescription }).where(eq(products.slug, wrong.slug));
+
+    const [avista] = await db.select().from(products).where(eq(products.slug, DEAD_SDS_LINK.slug));
+    const hazardNow = async () => (await db.select({ hazard: products.hazard }).from(products).where(eq(products.slug, DEAD_SDS_LINK.slug)))[0].hazard;
+    const setHazard = (hazard: typeof avista.hazard) => db.update(products).set({ hazard }).where(eq(products.slug, DEAD_SDS_LINK.slug));
+    check('the seeded catalogue holds the AVISTA product', Boolean(avista), DEAD_SDS_LINK.slug);
+    const label = { signalWord: 'warning' as const, pictograms: ['GHS07' as const], statements: ['H317'], precautions: ['P280'], confirmed: true };
+    await setHazard({ ...label, sdsUrl: DEAD_SDS_LINK.url });
+    await sds.run();
+    check('the dead link goes; signal word, pictograms, statements and the «confirmed» mark stay', equal(await hazardNow(), label), await hazardNow());
+    await setHazard({ ...label, sdsUrl: '/media/sds/avista-new.pdf' });
+    await sds.run();
+    check('a link the owner has replaced is kept', (await hazardNow())?.sdsUrl === '/media/sds/avista-new.pdf', await hazardNow());
+    await setHazard({ confirmed: true, sdsUrl: DEAD_SDS_LINK.url });
+    await sds.run();
+    check('a card that held only the link becomes empty', (await hazardNow()) === null, await hazardNow());
+    await setHazard({ none: true, confirmed: true, sdsUrl: DEAD_SDS_LINK.url });
+    await sds.run();
+    check('«no hazard labelling» stays when its link goes', equal(await hazardNow(), { none: true, confirmed: true }), await hazardNow());
+    await setHazard(null);
+    check('a product with no hazard data is left alone', (await sds.run()) === 'nothing to change' && (await hazardNow()) === null);
+    await setHazard(avista.hazard);
+  }
+
   console.log('scripts/patches.ts: every patch run twice leaves the same database');
   {
     const schema = await import('../src/lib/db/schema');

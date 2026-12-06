@@ -271,6 +271,29 @@ async function main() {
     await db.delete(products).where(eq(products.id, pp.id));
   }
 
+  console.log('Product title for Google (the layout adds «| Oil Center» to every title)');
+  {
+    const { withoutShopName } = await import('../src/lib/seo');
+    check('a saved title that ends in «| Oilcenter.gr» loses that ending', withoutShopName('Accelerate GF 0W-20 1Lt (Made in Germany) | Oilcenter.gr') === 'Accelerate GF 0W-20 1Lt (Made in Germany)');
+    const endings = ['Castrol EDGE 5W-30 | Oil Center', 'Castrol EDGE 5W-30 · OILCENTER.GR ', 'Castrol EDGE 5W-30 - Oilcenter', 'Castrol EDGE 5W-30 – oilcenter.gr | Oil Center'].map(withoutShopName);
+    check('…in each way it is written, also twice', endings.every((t) => t === 'Castrol EDGE 5W-30'), endings);
+    const kept = ['Motul 8100 X-clean 5W-30 | 5L', 'Oilcenter Special 10W-40', 'Liqui Moly Top Tec 4200 5W-30'];
+    check('a title without the shop at its end stays as typed: a pack after «|», a hyphen inside a name', kept.every((t) => withoutShopName(t) === t), kept.map(withoutShopName));
+    check('a title that is nothing but the shop, or empty, counts as no saved title', [' | Oilcenter.gr', '', null, undefined].every((t) => withoutShopName(t) === ''));
+  }
+
+  console.log('Product description for Google (a saved one is sales text: used only while orders are open)');
+  {
+    const { productGoogleDescription } = await import('../src/lib/seo');
+    const saved = { fullName: 'Castrol EDGE 5W-30 LL', shortDescription: 'Συνθετικό λάδι κινητήρα.', metaDescription: ' Αγοράστε online Castrol EDGE 5W-30 LL. Άμεση αποστολή από το Oilcenter.gr. ' };
+    const none = { ...saved, metaDescription: null };
+    check('orders open: the saved description, trimmed', productGoogleDescription(saved, true) === 'Αγοράστε online Castrol EDGE 5W-30 LL. Άμεση αποστολή από το Oilcenter.gr.', productGoogleDescription(saved, true));
+    check('orders closed: the saved description is not used; the site builds its own sentence', productGoogleDescription(saved, false) === 'Castrol EDGE 5W-30 LL: Συνθετικό λάδι κινητήρα. Στο Oil Center, Θεσσαλονίκη.', productGoogleDescription(saved, false));
+    check('…and that sentence promises neither a purchase nor a delivery', !/αγορ|αποστολ|online/i.test(productGoogleDescription(saved, false)));
+    check('no saved description, orders open: the built sentence with the online purchase', productGoogleDescription(none, true) === 'Castrol EDGE 5W-30 LL: Συνθετικό λάδι κινητήρα. Αγορά online ή παραλαβή από το Oil Center στη Θεσσαλονίκη.', productGoogleDescription(none, true));
+    check('a saved description of spaces counts as none; a product with no short description still gets a sentence', productGoogleDescription({ fullName: 'Motul 300V', shortDescription: null, metaDescription: '  ' }, true).startsWith('Motul 300V:') && productGoogleDescription({ fullName: 'Motul 300V', shortDescription: null, metaDescription: null }, false).endsWith('Στο Oil Center, Θεσσαλονίκη.'));
+  }
+
   console.log('Unconfirmed prices on the product page');
   {
     const { sales } = await import('../src/lib/db/schema');

@@ -259,7 +259,9 @@ The moment resolvers pick up the new zone the old static site is gone from the d
    ```
    → `https://www.oilcenter.gr/products?x=1` (the app's canonical-host redirect in `src/proxy.ts`, 301); the same for
    `https://web-production-c64ee.up.railway.app/`. Then `curl -sI https://www.oilcenter.gr/` → 200 with a
-   `strict-transport-security` header; `curl -s https://www.oilcenter.gr/this-does-not-exist | grep canonical` → `www`;
+   `strict-transport-security` header; `curl -s https://www.oilcenter.gr/contact | grep -o '<link rel="canonical"[^>]*>'`
+   → `www`; `curl -s https://www.oilcenter.gr/this-does-not-exist | grep -c 'rel="canonical"'` → `0` (a 404 page names
+   no canonical address on purpose and carries `noindex` instead: `src/app/layout.tsx`);
    `https://www.oilcenter.gr/castrol.html` → `/brand/castrol`. In the admin, *Skroutz* no longer warns about a
    temporary address.
 5. Only now the launch-day list in `TEST-RUN.md` continues (demo mode off, Search Console, and so on).

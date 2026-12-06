@@ -146,8 +146,8 @@ export async function ProductEditor({ product, created, saved, hasHistory = fals
             </div>
             <Field label="Διεύθυνση σελίδας (slug)" hint={product ? 'Κενό = μένει όπως είναι. Μην το αλλάζετε σε προϊόν που ήδη φαίνεται στο Google.' : 'Αφήστε το κενό για αυτόματη δημιουργία από την ονομασία.'}><input key={product?.slug ?? ''} name="slug" defaultValue={product?.slug ?? ''} placeholder={product?.slug} className="field tabular" /></Field>
             <Field label="Επιπλέον λέξεις αναζήτησης" hint="Συνώνυμα με τα οποία το ψάχνουν οι πελάτες."><input name="keywords" defaultValue={product?.keywords ?? ''} maxLength={400} placeholder="π.χ. λαδι vw golf tdi" className="field" /></Field>
-            <Field label="Τίτλος για Google (προαιρετικό)"><input name="metaTitle" defaultValue={product?.metaTitle ?? ''} className="field" /></Field>
-            <Field label="Περιγραφή για Google (προαιρετικό)"><input name="metaDescription" defaultValue={product?.metaDescription ?? ''} className="field" /></Field>
+            <Field label="Τίτλος για Google (προαιρετικό)" hint="Χωρίς το όνομα του καταστήματος: το «| Oil Center» μπαίνει μόνο του στο τέλος."><input name="metaTitle" defaultValue={product?.metaTitle ?? ''} className="field" /></Field>
+            <Field label="Περιγραφή για Google (προαιρετικό)" hint="Χρησιμοποιείται μόνο όσο οι παραγγελίες είναι ανοιχτές. Με κλειστές παραγγελίες η σελίδα γράφει τη δική της περιγραφή, χωρίς «Αγοράστε» και «αποστολή»."><input name="metaDescription" defaultValue={product?.metaDescription ?? ''} className="field" /></Field>
             <Field label="Εσωτερικές σημειώσεις" hint="Δεν εμφανίζονται στους πελάτες. Όσο υπάρχει κείμενο εδώ, το προϊόν μένει στη λίστα «προς έλεγχο»." className="md:col-span-2"><textarea name="internalNotes" rows={3} defaultValue={product?.internalNotes ?? ''} className="field resize-y" /></Field>
           </div>
         </Card>
