@@ -32,8 +32,22 @@ export default defineRailway(() => {
     deploy: { restartPolicyType: "ON_FAILURE", restartPolicyMaxRetries: 5 },
     replicas: { "europe-west4-drams3a": 1 },
     volumeMounts: { "/app/data": webVolume },
-    // Custom domains (DOMAIN.md) cannot be registered from this file: add them in the dashboard, then run
-    // `railway config pull` and copy the lines it adds here, or the next apply removes them again.
+    // The three hostnames of the service, as `railway config pull --json` describes them (2026-12-06). A custom
+    // domain cannot be registered from this file: add it on Railway first (DOMAIN.md), then list it here.
+    // With CLI 5.77.2 and SDK 3.11.0 `railway config plan` does not compare domains: it shows no domain line
+    // with or without this block, and none after a wrong port or a removed hostname here (tried 2026-12-06).
+    // The block is for a version that does compare them, where a hostname missing from this file would be
+    // deleted. A "Delete" line for a domain is a stop, like one for the volume: re-adding a domain costs a new
+    // certificate, and Let's Encrypt blocks duplicates for a week.
+    networking: {
+      customDomains: {
+        "oilcenter.gr": { port: 3000 },
+        "www.oilcenter.gr": { port: 3000 },
+      },
+      serviceDomains: {
+        "web-production-c64ee.up.railway.app": { port: 3000 },
+      },
+    },
     // Every variable of .env.example that can be set on Railway, whether or not it is set today.
     // A variable that is set there but missing here is DELETED by the next apply — losing
     // SITE_PASSWORD that way would silently open the pre-launch password gate. DATABASE_URL and
