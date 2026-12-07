@@ -6,6 +6,7 @@ import { Check, CircleAlert, CircleCheck, Navigation, Phone } from 'lucide-react
 import { AvailabilityTag } from '@/components/store/availability';
 import { ClearCart, ClearCheckoutDraft } from '@/components/store/clear-cart';
 import { RetryPayment } from '@/components/store/retry-payment';
+import { VivaLogo } from '@/components/store/viva-logo';
 import { buttonClass } from '@/components/ui/button';
 import { getCustomer } from '@/lib/auth/session';
 import { commerceEnabled } from '@/lib/commerce-flag';
@@ -126,6 +127,7 @@ export default async function OrderPage({ params, searchParams }: Props) {
           <div className="mt-4 flex flex-wrap items-start gap-3">
             {cardProvider() && <RetryPayment number={order.number} token={order.accessToken} />}
             <a href={telHref(shop.phone)} className={buttonClass({ variant: 'outline', className: 'tabular' })}><Phone className="h-4 w-4" />{shop.phone}</a>
+            {cardProvider() === 'viva' && <VivaLogo className="self-center" />}
           </div>
         </div>
       )}

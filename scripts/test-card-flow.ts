@@ -196,6 +196,7 @@ async function main() {
       await drawer.getByRole('link', { name: 'Ολοκλήρωση παραγγελίας' }).click();
       await page.waitForURL((url) => url.pathname === '/checkout', { timeout: 20_000 });
     };
+    let logoChecked = false;
     const submitCardCheckout = async (page: Page) => {
       await page.locator('#firstName').fill('Ελένη');
       await page.locator('#lastName').fill('Δοκιμή');
@@ -203,6 +204,11 @@ async function main() {
       await page.locator('#phone').fill('6912345678');
       await page.locator('input[name="shippingMethod"][value="pickup"]').check();
       await page.locator('input[name="paymentMethod"][value="card"]').check();
+      if (!logoChecked) {
+        // once is enough: the helper runs in several scenarios
+        logoChecked = true;
+        check('the card choice at checkout shows the viva.com logo', (await page.locator('label:has(input[name="paymentMethod"][value="card"]) img[alt="viva.com"]').count()) === 1);
+      }
       await page.locator('#acceptTerms').check();
       await page.getByRole('button', { name: /^Συνέχεια στην πληρωμή/ }).click();
     };

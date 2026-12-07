@@ -9,6 +9,8 @@ export type PublicStoreConfig = {
   payments: Omit<ShopSettings['payments'], 'bankAccounts'>;
   vatRate: number;
   cardProviderConfigured: boolean;
+  /** the gateway behind the card choice, or null when none is set up: decides whose logo the checkout shows */
+  cardProvider: 'viva' | 'stripe' | null;
   demoMode: boolean;
   /**
    * Can THIS visitor use the shop part — cart, checkout, account? false while ordering is closed to the public.

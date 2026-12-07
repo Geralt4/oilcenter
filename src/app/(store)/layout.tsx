@@ -39,6 +39,7 @@ export default async function StoreLayout({ children }: { children: React.ReactN
     payments,
     vatRate: settings.tax.vatRate,
     cardProviderConfigured: cardProvider() !== null,
+    cardProvider: cardProvider(),
     demoMode: settings.storefront.demoMode,
     canOrder,
     adminTestOrders: commerceEnabled() && !ordersEnabled && admin !== null,

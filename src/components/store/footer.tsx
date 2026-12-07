@@ -86,8 +86,9 @@ export function Footer({ settings, tree, canOrder, cardProviderConfigured }: { s
             <li><Link href="/find-my-oil" className="hover:text-white">Ποιο λάδι θέλει το όχημά μου;</Link></li>
             {settings.storefront.b2bPage && <li><Link href="/professionals" className="hover:text-white">Για συνεργεία & επαγγελματίες</Link></li>}
             {canOrder && <li><Link href="/order-status" className="hover:text-white">Η παραγγελία μου</Link></li>}
-            {canOrder && <li><Link href="/shipping-payments" className="hover:text-white">Αποστολές & πληρωμές</Link></li>}
-            {canOrder && <li><Link href="/returns" className="hover:text-white">Επιστροφές & υπαναχώρηση</Link></li>}
+            {/* the two policy pages are public even while ordering is closed (OrdersNotOpenNotice, legal-shell.tsx) */}
+            <li><Link href="/shipping-payments" className="hover:text-white">Αποστολές & πληρωμές</Link></li>
+            <li><Link href="/returns" className="hover:text-white">Επιστροφές & υπαναχώρηση</Link></li>
             <li><Link href="/about" className="hover:text-white">Το κατάστημα</Link></li>
             <li><Link href="/contact" className="hover:text-white">Επικοινωνία</Link></li>
             {canOrder && <li><Link href="/account" className="hover:text-white">Ο λογαριασμός μου</Link></li>}
