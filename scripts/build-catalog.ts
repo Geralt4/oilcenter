@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import path from 'node:path';
 import { normalizeProductPhoto, resizePhoto, type NormalizeOptions } from '../src/lib/images';
 import { normalizeText, parseVolumeMl, slugify } from '../src/lib/utils';
+import { SPARE_PARTS_CATEGORIES } from './spare-parts-categories';
 
 const ROOT = process.cwd();
 const args = process.argv.slice(2);
@@ -55,6 +56,8 @@ const CATEGORIES = [
   { slug: 'sprei-katharistika', parent: 'chimika-prostheta', name: 'Σπρέι & Καθαριστικά', icon: 'spray', description: 'Καθαριστικά φρένων και εξαρτημάτων, σπρέι επαφών, σιλικόνης, λευκού γράσου, αλυσίδας και αιθέρας εκκίνησης.' },
   { slug: 'peripoiisi-ac', parent: 'chimika-prostheta', name: 'Περιποίηση A/C', icon: 'spray', description: 'Καθαριστικά και αποσμητικά για το σύστημα κλιματισμού.' },
   { slug: 'grasa', name: 'Γράσα', icon: 'grease', description: 'Γράσα λιθίου και πολλαπλών χρήσεων για ρουλεμάν, αρθρώσεις και γενική λίπανση.' },
+  // «Ανταλλακτικά»: no photographed products, the owner fills them in the admin (scripts/spare-parts-categories.ts)
+  ...SPARE_PARTS_CATEGORIES,
 ] as const;
 
 const KIND: Record<string, { category: string; short: (v: string) => string; keywords: string; density: number; advice: string }> = (() => {
