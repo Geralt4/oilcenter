@@ -9,7 +9,10 @@ import { getSettings } from '@/lib/settings.server';
 /*
  * Catalogue mode: while Admin → Ρυθμίσεις → «online παραγγελίες» is off, the site is the shop's website — products,
  * prices, how to reach us — and everything that belongs to buying online is hidden, not merely disabled: cart,
- * checkout, accounts, order look-up, the shipping/returns pages and every «παραγγείλετε online» sentence.
+ * checkout, accounts, order look-up and every «παραγγείλετε online» sentence.
+ * The exception since 07.12.2026: «Αποστολές & πληρωμές» and «Επιστροφές & υπαναχώρηση» stay public, because the card
+ * provider wants a shop's delivery and returns policy readable before it opens. Each starts by saying that online
+ * orders are not open yet (OrdersNotOpenNotice in components/store/legal-shell.tsx).
  * The logged-in owner is the exception: he still gets the whole shop, to place test orders before opening.
  * Server-only (reads the session cookie); client components use `useStoreConfig().canOrder`, which is the same answer.
  *

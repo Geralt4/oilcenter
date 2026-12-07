@@ -9,6 +9,7 @@ import { checkCoupon, placeOrder } from '@/app/(store)/checkout/actions';
 import { AvailabilityTag } from '@/components/store/availability';
 import { syncCartWithServer } from '@/components/store/cart-drawer';
 import { useStoreConfig } from '@/components/store/store-context';
+import { VivaLogo } from '@/components/store/viva-logo';
 import { buttonClass } from '@/components/ui/button';
 import { readDraft, writeDraft } from '@/lib/checkout-draft';
 import { cartCouponLines, cartSubtotalCents, cartWeightGrams, useCart, useHydrated } from '@/lib/cart-store';
@@ -49,7 +50,7 @@ function Section({ step, title, children }: { step: number; title: string; child
   );
 }
 
-function ChoiceCard({ checked, onSelect, icon: Icon, title, hint, aside, name, value }: { checked: boolean; onSelect: () => void; icon: typeof Banknote; title: string; hint: string; aside?: React.ReactNode; name: string; value: string }) {
+function ChoiceCard({ checked, onSelect, icon: Icon, title, hint, aside, footer, name, value }: { checked: boolean; onSelect: () => void; icon: typeof Banknote; title: string; hint: string; aside?: React.ReactNode; footer?: React.ReactNode; name: string; value: string }) {
   return (
     <label className={cn('flex cursor-pointer items-start gap-3.5 rounded-2xl border-2 p-4 transition-colors', checked ? 'border-ink-900 bg-ink-50' : 'border-ink-200 bg-white hover:border-ink-400')}>
       <input type="radio" name={name} value={value} checked={checked} onChange={onSelect} className="mt-1 h-[1.125rem] w-[1.125rem] shrink-0 cursor-pointer accent-ink-900" />
@@ -60,6 +61,7 @@ function ChoiceCard({ checked, onSelect, icon: Icon, title, hint, aside, name, v
           {aside && <span className="tabular shrink-0 text-sm font-semibold text-ink-900">{aside}</span>}
         </span>
         <span className="mt-0.5 block text-sm text-ink-600">{hint}</span>
+        {footer}
       </span>
     </label>
   );
@@ -224,7 +226,7 @@ export function CheckoutForm({ prefill, pickupAddress }: { prefill: CheckoutPref
           ) : (
             <div className="grid gap-3">
               {paymentOptions.map((m) => (
-                <ChoiceCard key={m} name="paymentMethod" value={m} checked={paymentMethod === m} onSelect={() => setPaymentMethod(m)} icon={PAYMENT_META[m].icon} title={PAYMENT_LABELS[m]} hint={PAYMENT_META[m].hint} aside={m === 'cod' && config.shipping.codFeeCents > 0 ? `+${formatPrice(config.shipping.codFeeCents)}` : undefined} />
+                <ChoiceCard key={m} name="paymentMethod" value={m} checked={paymentMethod === m} onSelect={() => setPaymentMethod(m)} icon={PAYMENT_META[m].icon} title={PAYMENT_LABELS[m]} hint={PAYMENT_META[m].hint} aside={m === 'cod' && config.shipping.codFeeCents > 0 ? `+${formatPrice(config.shipping.codFeeCents)}` : undefined} footer={m === 'card' && config.cardProvider === 'viva' ? <span className="mt-2.5 flex flex-wrap items-center gap-2 text-sm text-ink-600">Η πληρωμή γίνεται στη σελίδα της <VivaLogo /></span> : undefined} />
               ))}
             </div>
           )}

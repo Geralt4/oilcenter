@@ -14,15 +14,17 @@ export const metadata: Metadata = {
 export default async function TermsPage() {
   const { shop, storefront } = await getSettings();
   // Catalogue mode (lib/catalogue-mode.ts): while the shop takes no online orders, the clauses about ordering, paying,
-  // shipping and returning are left out rather than describing a service that is not offered. Nothing is added in
-  // their place — the remaining clauses are the same text, and the numbering follows.
+  // shipping and returning are left out rather than describing a service that is not offered; the remaining clauses are
+  // the same text, and the numbering follows. The first paragraph names the two policy pages that will apply (public
+  // since 07.12.2026, see OrdersNotOpenNotice in legal-shell.tsx), so the terms lead to the delivery and returns policy
+  // in both modes.
   const selling = ordersOpen(storefront);
   const no = selling ? { liability: 6, ip: 7, data: 8, law: 9 } : { liability: 4, ip: 5, data: 6, law: 7 };
   return (
-    <LegalShell href="/terms" title="Όροι χρήσης" updated="Οκτώβριος 2026">
+    <LegalShell href="/terms" title="Όροι χρήσης" updated="Δεκέμβριος 2026">
       {!selling && (
         <p>
-          <strong>Ο ιστότοπος λειτουργεί ως κατάλογος.</strong> Παρουσιάζει τα προϊόντα και τις τιμές του καταστήματος· οι αγορές γίνονται στο κατάστημα ή τηλεφωνικά στο <span className="tabular">{shop.phone}</span>. Οι όροι για αγορές μέσω του ιστοτόπου θα προστεθούν εδώ όταν αυτές γίνουν διαθέσιμες.
+          <strong>Ο ιστότοπος λειτουργεί ως κατάλογος.</strong> Παρουσιάζει τα προϊόντα και τις τιμές του καταστήματος· οι αγορές γίνονται στο κατάστημα ή τηλεφωνικά στο <span className="tabular">{shop.phone}</span>. Οι online παραγγελίες δεν έχουν ανοίξει ακόμη· όταν ανοίξουν, θα ισχύουν όσα αναφέρονται στις σελίδες <Link href="/shipping-payments">Αποστολές & πληρωμές</Link> και <Link href="/returns">Επιστροφές & υπαναχώρηση</Link>.
         </p>
       )}
 

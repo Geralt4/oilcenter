@@ -145,7 +145,9 @@ What the deployment-level protections do and where they live — read together w
 - **Website-only mode:** with `COMMERCE_ENABLED=false` (set in `.env.example`, kept in `.railway/railway.ts`) the site
   refuses orders, customer accounts and payments **server-side**, regardless of Admin → Ρυθμίσεις or who is logged in —
   enforced in `src/lib/commerce-flag.ts` at four layers (catalogue mode, `createOrder`, `startCardPayment`, the four
-  payment routes). Remove the variable on the day the e-shop opens.
+  payment routes). Remove the variable on the day the e-shop opens. The two policy pages, `/shipping-payments` and
+  `/returns`, stay public in this mode (since 07.12.2026: Viva wants the delivery and returns policy readable before
+  it opens a payment source); each starts with a notice that online orders are not open yet.
 - **Startup checks:** a production boot fails loudly (`src/instrumentation.ts` → `src/lib/startup-check.ts`) when
   `AUTH_SECRET` is missing/short, `SITE_URL` is absent or not https, or `COMMERCE_ENABLED` holds a nonsense value.
   A restart loop with a clear log message beats a silently misconfigured site. Deliberately skipped during `next build`.

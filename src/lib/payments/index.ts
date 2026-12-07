@@ -12,6 +12,15 @@ export function cardProvider(): CardProvider | null {
   return null;
 }
 
+/**
+ * Whose page a buyer pays on, for texts that describe card payment before any key is on this deployment (the public
+ * «Αποστολές & πληρωμές» page). The shop's card payments go through Viva (business account approved 07.12.2026), so
+ * that is the answer unless Stripe alone is configured.
+ */
+export function shopCardProvider(): CardProvider {
+  return cardProvider() ?? 'viva';
+}
+
 export { siteUrl };
 
 export async function startCardPayment(order: {

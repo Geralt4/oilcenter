@@ -687,13 +687,17 @@ async function main() {
     await secondContext.close();
 
     // ── Website-only deployment (COMMERCE_ENABLED=false) with the owner's «online παραγγελίες» box ticked ──────────────
-    // The box must do nothing: no offer for Google, no pages about buying in the sitemap, no sentence that promises an order or
-    // a delivery, and the terms and privacy policy keep the text for a site that takes no orders. Everything is read as a
-    // visitor would, from the running server.
+    // The box must do nothing: no offer for Google, no cart or checkout, no sentence that promises an order or a delivery, and
+    // the terms and privacy policy keep the text for a site that takes no orders. The delivery and returns policies are the
+    // exception: public at all times since 07.12.2026 (the card provider wants them readable before the shop opens), each
+    // starting with the notice that online orders are not open yet. Everything is read as a visitor would, from the running server.
     console.log('Ordering box ticked while the deployment is website-only');
     const { getSettings, saveSettingsGroup } = await import('../src/lib/settings.server');
     const storefrontBefore = (await getSettings()).storefront;
+    const paymentsBefore = (await getSettings()).payments;
     await saveSettingsGroup('storefront', { ...storefrontBefore, ordersEnabled: true, demoMode: false, launchSignup: true });
+    // the card line of «Αποστολές & πληρωμές» is read below: it is there only while the shop accepts cards
+    await saveSettingsGroup('payments', { ...paymentsBefore, card: true });
     try {
       const read = async (route: string) => {
         const res = await fetch(`${base}${route}`, { redirect: 'manual' });
@@ -715,12 +719,20 @@ async function main() {
       check('its description does not offer «Αγορά online»', !productPage.text.includes('Αγορά online'));
 
       const sitemap = await read('/sitemap.xml');
-      check('the sitemap does not list /shipping-payments or /returns', sitemap.status === 200 && !sitemap.text.includes('/shipping-payments') && !sitemap.text.includes('/returns'));
-      check('…and still lists the terms, so the check is not reading an empty file', sitemap.text.includes('/terms') && sitemap.text.includes(`/product/${priced?.slug}`));
-      for (const route of ['/shipping-payments', '/returns', '/cart', '/checkout']) {
+      check('the sitemap lists the delivery and returns policies, which are public pages', sitemap.status === 200 && sitemap.text.includes('/shipping-payments') && sitemap.text.includes('/returns'));
+      check('…and the terms and the product', sitemap.text.includes('/terms') && sitemap.text.includes(`/product/${priced?.slug}`));
+      for (const route of ['/cart', '/checkout']) {
         const closed = await read(route);
         check(`${route} is still closed to visitors`, closed.status === 307 && (closed.location === '/' || closed.location === `${base}/`), { status: closed.status, location: closed.location });
       }
+      const notOpen = 'Οι online παραγγελίες δεν έχουν ανοίξει ακόμη.';
+      const delivery = await read('/shipping-payments');
+      check('/shipping-payments is public and starts with the notice that online orders are not open yet', delivery.status === 200 && delivery.text.includes(notOpen) && delivery.text.indexOf(notOpen) < delivery.text.indexOf('Αποστολή με courier'), delivery.status);
+      check('…its card line names Viva and shows the viva.com logo', delivery.text.includes('σελίδα πληρωμών της Viva.com') && delivery.text.includes('src="/payments/viva-com.svg"'));
+      const logo = await fetch(`${base}/payments/viva-com.svg`);
+      check('…and the logo file is served as an SVG image', logo.status === 200 && (logo.headers.get('content-type') ?? '').includes('image/svg+xml'), [logo.status, logo.headers.get('content-type')]);
+      const returnsPage = await read('/returns');
+      check('/returns is public and starts with the same notice', returnsPage.status === 200 && returnsPage.text.includes(notOpen) && returnsPage.text.indexOf(notOpen) < returnsPage.text.indexOf('Δικαίωμα υπαναχώρησης 14 ημερών'), returnsPage.status);
 
       const home = await read('/');
       check('the home page does not say «Παραγγείλετε online»', home.status === 200 && !home.text.includes('Παραγγείλετε online'));
@@ -730,7 +742,8 @@ async function main() {
       const terms = await read('/terms');
       check('the terms keep the catalogue text: «Ο ιστότοπος λειτουργεί ως κατάλογος»', terms.status === 200 && terms.text.includes('Ο ιστότοπος λειτουργεί ως κατάλογος'));
       check('…without the clauses about ordering, paying and shipping', !terms.text.includes('Παραγγελία και σύναψη της σύμβασης') && !terms.text.includes('Πληρωμή, αποστολή, επιστροφές'));
-      check('…and the legal pages do not link to the closed shipping and returns pages', !terms.text.includes('href="/shipping-payments"') && !terms.text.includes('href="/returns"'));
+      check('…and name the two policies that will apply, with a link to each', terms.text.includes('Οι online παραγγελίες δεν έχουν ανοίξει ακόμη') && terms.text.includes('href="/shipping-payments"') && terms.text.includes('href="/returns"'));
+      check('the footer of the home page links to both policies', home.text.includes('href="/shipping-payments"') && home.text.includes('href="/returns"'));
 
       const privacy = await read('/privacy');
       check('the privacy policy keeps the catalogue text: no order processing, no courier, no card provider', privacy.status === 200 && !privacy.text.includes('Εκτέλεση και παράδοση της παραγγελίας') && !privacy.text.includes('Στον πάροχο ηλεκτρονικών πληρωμών'));
@@ -752,6 +765,7 @@ async function main() {
       await visitor.close();
     } finally {
       await saveSettingsGroup('storefront', storefrontBefore);
+      await saveSettingsGroup('payments', paymentsBefore);
     }
   } finally {
     await browser?.close().catch(() => undefined);

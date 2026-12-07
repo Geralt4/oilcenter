@@ -1,16 +1,16 @@
 import type { Metadata } from 'next';
-import { LegalShell } from '@/components/store/legal-shell';
+import { LegalShell, OrdersNotOpenNotice } from '@/components/store/legal-shell';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
-import { requireOrdering } from '@/lib/catalogue-mode';
 
 export const metadata: Metadata = { title: 'Επιστροφές & δικαίωμα υπαναχώρησης', description: 'Πώς επιστρέφετε ένα προϊόν στο Oil Center και πώς ασκείτε το δικαίωμα υπαναχώρησης 14 ημερών.', alternates: { canonical: '/returns' } };
 
 export default async function ReturnsPage() {
-  await requireOrdering();
   const { shop } = await getSettings();
   return (
-    <LegalShell href="/returns" title="Επιστροφές & υπαναχώρηση" updated="Σεπτέμβριος 2026">
+    <LegalShell href="/returns" title="Επιστροφές & υπαναχώρηση" updated="Δεκέμβριος 2026">
+      <OrdersNotOpenNotice covers="τους όρους επιστροφής που θα ισχύουν για αγορές μέσω του ιστοτόπου" />
+
       <h2>Δικαίωμα υπαναχώρησης 14 ημερών</h2>
       <p>Αν αγοράσατε ως καταναλωτής από το ηλεκτρονικό μας κατάστημα, έχετε δικαίωμα να υπαναχωρήσετε από την αγορά <strong>μέσα σε 14 ημερολογιακές ημέρες</strong> από την παραλαβή, χωρίς να αναφέρετε τον λόγο (άρθρο 3ε Ν. 2251/1994, Οδηγία 2011/83/ΕΕ).</p>
       <p>Για να το ασκήσετε, ενημερώστε μας με σαφή δήλωση — {shop.email && <>με e-mail στο <a href={`mailto:${shop.email}`}>{shop.email}</a> ή </>}τηλεφωνικά στο <span className="tabular">{shop.phone}</span> — αναφέροντας τον αριθμό της παραγγελίας.</p>
