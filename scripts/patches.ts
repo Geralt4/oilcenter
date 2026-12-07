@@ -1,13 +1,14 @@
 import './env';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { db } from '../src/lib/db';
-import { brands, productImages, products, settings, variants } from '../src/lib/db/schema';
+import { brands, categories, productImages, products, settings, variants } from '../src/lib/db/schema';
 import { DEFAULT_SETTINGS, type ShopSettings } from '../src/lib/settings';
 import { saveSettingsGroup } from '../src/lib/settings.server';
 import { pruneDeadTargets } from '../src/lib/discount-cleanup';
 import { hasLabelElements } from '../src/lib/ghs';
 import { savePatchProblems } from '../src/lib/patch-problems';
 import { applyHazardLabels, applyManufacturerSpecs } from './manufacturer-data';
+import { SPARE_PARTS_CATEGORIES, SPARE_PARTS_ROOT } from './spare-parts-categories';
 
 async function pruneDeadTargetsPatch(): Promise<string> {
   const { cleaned, switchedOff } = await pruneDeadTargets();
@@ -225,6 +226,34 @@ async function removeDeadSdsLink(): Promise<string> {
   return 'dead safety data sheet link removed; a new one can be entered in the product editor';
 }
 
+/**
+ * «Ανταλλακτικά» and its nine subcategories (the owner's request of 07.12.2026), placed after the last category of the
+ * menu, which is «Γράσα». They start empty: the owner adds the products in the admin. Only what is missing is added:
+ * a category that already has one of these slugs (made in the admin in the meantime, or seeded) is kept exactly as it is,
+ * and the missing subcategories go under the «Ανταλλακτικά» that exists. The menu has two levels, so if that slug
+ * belongs to a subcategory nothing is added at all.
+ */
+async function addSparePartsCategories(): Promise<string> {
+  const rows = await db.select({ id: categories.id, slug: categories.slug, parentId: categories.parentId, sort: categories.sort }).from(categories);
+  const have = new Map(rows.map((c) => [c.slug, c]));
+  const root = have.get(SPARE_PARTS_ROOT);
+  if (root && root.parentId !== null) return `nothing added: «${SPARE_PARTS_ROOT}» exists as a subcategory`;
+  let sort = rows.reduce((max, c) => Math.max(max, c.sort), -1);
+  let rootId = root?.id ?? null;
+  const added: string[] = [];
+  for (const c of SPARE_PARTS_CATEGORIES) {
+    if (have.has(c.slug)) continue;
+    const [row] = await db
+      .insert(categories)
+      .values({ slug: c.slug, name: c.name, parentId: c.parent ? rootId : null, icon: c.icon, description: c.description, sort: ++sort })
+      .returning({ id: categories.id });
+    if (c.slug === SPARE_PARTS_ROOT) rootId = row.id;
+    added.push(c.slug);
+  }
+  const kept = SPARE_PARTS_CATEGORIES.length - added.length;
+  return `${added.length} categories added${added.length ? ` (${added.join(', ')})` : ''}${kept ? `, ${kept} already there and kept` : ''}`;
+}
+
 /*
  * One-time DATA patches for existing databases. Runs at start-up after the migrations and the seed (see Dockerfile).
  * The hosted database lives on a volume and is never re-seeded, so this is how a data change rides along with a deploy.
@@ -274,6 +303,8 @@ export const PATCHES: Patch[] = [
   { id: '2026-12-06-copied-google-texts', run: clearCopiedGoogleTexts },
   // One safety data sheet link answers 404 at the manufacturer: taken off the product page.
   { id: '2026-12-06-dead-sds-link', run: removeDeadSdsLink },
+  // «Ανταλλακτικά» and its subcategories, empty, after «Γράσα»: the owner adds the products in the admin.
+  { id: '2026-12-07-spare-parts-categories', run: addSparePartsCategories },
 ];
 
 const KEY = 'dataPatches';

@@ -2426,6 +2426,73 @@ async function main() {
     await setHazard(avista.hazard);
   }
 
+  console.log('scripts/patches.ts: «Ανταλλακτικά» and its subcategories (07.12.2026)');
+  {
+    const { categories } = await import('../src/lib/db/schema');
+    const { PATCHES } = await import('./patches');
+    const { SPARE_PARTS_CATEGORIES, SPARE_PARTS_ROOT } = await import('./spare-parts-categories');
+    const { getCategoryTree } = await import('../src/lib/catalog');
+    const patch = PATCHES.find((p) => p.id === '2026-12-07-spare-parts-categories')!;
+    check('the patch is listed', Boolean(patch));
+    const slugs = SPARE_PARTS_CATEGORIES.map((c) => c.slug);
+    const subSlugs = slugs.filter((slug) => slug !== SPARE_PARTS_ROOT);
+    // a database seeded from today's catalogue has them already, the hosted one has none: start from the hosted state
+    const original = await db.select().from(categories).where(inArray(categories.slug, slugs));
+    const clear = () => db.delete(categories).where(inArray(categories.slug, slugs));
+    const mine = async () => (await db.select().from(categories).where(inArray(categories.slug, slugs))).sort((a, b) => a.sort - b.sort);
+    await clear();
+    const others = await db.select().from(categories);
+    const lastSort = Math.max(...others.map((c) => c.sort));
+    check('the catalogue\'s last main category is «Γράσα», the one the new category follows', others.find((c) => c.sort === lastSort)?.slug === 'grasa', others.find((c) => c.sort === lastSort)?.slug);
+
+    const said = await patch.run();
+    const added = await mine();
+    const root = added.find((c) => c.slug === SPARE_PARTS_ROOT);
+    const subs = added.filter((c) => c.slug !== SPARE_PARTS_ROOT);
+    check('all ten categories are added, and the outcome says so', added.length === 10 && said.startsWith('10 categories added (antallaktika, filtro-ladiou,'), said);
+    check('«Ανταλλακτικά» is a main category, placed after every category that was there', root?.parentId === null && root.name === 'Ανταλλακτικά' && root.sort > lastSort, root);
+    check('the nine others are its subcategories, in the order the owner listed them', subs.length === 9 && subs.every((c) => c.parentId === root?.id) && subs.map((c) => c.slug).join() === subSlugs.join(), subs.map((c) => [c.slug, c.parentId]));
+    check('every one is active and has its name, icon and description', added.every((c) => c.isActive && c.name && c.icon && c.description));
+    const { CATEGORY_ICONS } = await import('../src/components/category-icon');
+    check('every icon is one the shop can draw', SPARE_PARTS_CATEGORIES.every((c) => c.icon in CATEGORY_ICONS), SPARE_PARTS_CATEGORIES.filter((c) => !(c.icon in CATEGORY_ICONS)).map((c) => c.icon));
+    const tree = await getCategoryTree();
+    const last = tree[tree.length - 1];
+    check('the shop menu shows it last, after «Γράσα», with nine empty subcategories', last?.slug === SPARE_PARTS_ROOT && tree[tree.length - 2]?.slug === 'grasa' && last.children.map((c) => c.slug).join() === subSlugs.join() && last.productCount === 0, tree.map((c) => c.slug));
+    check('the other categories are untouched', JSON.stringify((await db.select().from(categories)).filter((c) => !slugs.includes(c.slug))) === JSON.stringify(others));
+
+    const afterFirst = JSON.stringify(await mine());
+    const again = await patch.run();
+    check('a second run adds nothing', JSON.stringify(await mine()) === afterFirst && again === '0 categories added, 10 already there and kept', again);
+
+    // what the owner changed in Admin → Κατηγορίες stays; only a missing one is added
+    await db.update(categories).set({ name: 'Μπαταρίες', isActive: false, sort: 3 }).where(eq(categories.slug, 'mpataria'));
+    await db.delete(categories).where(eq(categories.slug, 'takakia'));
+    const refill = await patch.run();
+    const now = await mine();
+    const battery = now.find((c) => c.slug === 'mpataria');
+    const pads = now.find((c) => c.slug === 'takakia');
+    check('a category the owner renamed, switched off and moved is kept as he left it', battery?.name === 'Μπαταρίες' && battery.isActive === false && battery.sort === 3, battery);
+    check('a missing one is added under the existing «Ανταλλακτικά»', pads?.parentId === root?.id && refill === '1 categories added (takakia), 9 already there and kept', [pads, refill]);
+
+    // the owner made «Ανταλλακτικά» himself first: his is used, the subcategories go under it
+    await clear();
+    const [own] = await db.insert(categories).values({ slug: SPARE_PARTS_ROOT, name: 'Ανταλλακτικά αυτοκινήτου', sort: 1 }).returning();
+    const under = await patch.run();
+    const ownNow = await mine();
+    check('an «Ανταλλακτικά» the owner made himself is kept and gets the nine subcategories', ownNow.length === 10 && ownNow.find((c) => c.slug === SPARE_PARTS_ROOT)?.name === 'Ανταλλακτικά αυτοκινήτου' && ownNow.filter((c) => c.slug !== SPARE_PARTS_ROOT).every((c) => c.parentId === own.id) && under.startsWith('9 categories added'), under);
+
+    // the menu has two levels: under a subcategory the new ones would show nowhere
+    await clear();
+    const parent = others.find((c) => c.slug === 'grasa')!;
+    await db.insert(categories).values({ slug: SPARE_PARTS_ROOT, name: 'Ανταλλακτικά', parentId: parent.id, sort: 99 });
+    const refused = await patch.run();
+    check('if that slug is a subcategory nothing is added', (await mine()).length === 1 && refused.startsWith('nothing added'), refused);
+
+    await clear();
+    if (original.length) await db.insert(categories).values([...original].sort((a, b) => (a.parentId ?? 0) - (b.parentId ?? 0)));
+    check('the categories are as they were before this test', JSON.stringify(await db.select().from(categories).orderBy(asc(categories.id))) === JSON.stringify([...others, ...original].sort((a, b) => a.id - b.id)));
+  }
+
   console.log('scripts/patches.ts: every patch run twice leaves the same database');
   {
     const schema = await import('../src/lib/db/schema');
@@ -2439,6 +2506,7 @@ async function main() {
         await db.select().from(schema.variants).orderBy(asc(schema.variants.id)),
         await db.select().from(schema.priceChanges).orderBy(asc(schema.priceChanges.id)),
         await db.select().from(schema.brands).orderBy(asc(schema.brands.id)),
+        await db.select().from(schema.categories).orderBy(asc(schema.categories.id)),
         await db.select().from(schema.coupons).orderBy(asc(schema.coupons.id)),
         await db.select().from(schema.sales).orderBy(asc(schema.sales.id)),
         (await db.select().from(schema.settings).orderBy(asc(schema.settings.key))).filter((r) => r.key !== 'dataPatches').map((r) => [r.key, r.value]),
@@ -2450,7 +2518,7 @@ async function main() {
     await forget(); // as after a crash between the last patch and its record: all of them run again
     const run2 = await runPatches(PATCHES, mute);
     check(`all ${PATCHES.length} patches apply without failing or waiting`, run1.applied.length === PATCHES.length && run2.applied.length === PATCHES.length && run1.failed.length + run1.skipped.length + run2.failed.length + run2.skipped.length === 0, [run1, run2]);
-    check('…and the second run changes nothing: products, sizes, prices and their history, brands, coupons, sales and settings are identical', (await state()) === after1);
+    check('…and the second run changes nothing: products, sizes, prices and their history, brands, categories, coupons, sales and settings are identical', (await state()) === after1);
     await db.update(schema.settings).set({ value: recordedBefore }).where(eq(schema.settings.key, 'dataPatches'));
   }
 

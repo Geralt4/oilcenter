@@ -23,6 +23,11 @@ type Props = {
   adminPreview: boolean;
 };
 
+/** main categories that share one line of the desktop bar with «Όλα τα προϊόντα» and «Μάρκες»; more stay on two lines at every width */
+const ONE_LINE_MAX = 6;
+/** subcategories a dropdown shows in a single column; more go in two */
+const ONE_COLUMN_MAX = 6;
+
 export function Header({ settings, tree, brands, customerName, canOrder, adminPreview }: Props) {
   const { shop, storefront } = settings;
   const status = openStatus(shop.hours);
@@ -122,10 +127,16 @@ export function Header({ settings, tree, brands, customerName, canOrder, adminPr
             off-screen — that overflow is what gave the whole page a horizontal scrollbar. The
             spacer splits them into two even lines at a fixed point rather than letting the break
             fall where it may, which keeps every item near the left edge of its own line, where its
-            20rem panel has room; «Μάρκες» is pushed to the end of its line so that its wider,
-            right-aligned panel lands inside the page as well. overflow-x-clip is the backstop
-            should the catalogue outgrow this again: it clips sideways only, so the panels still
-            hang below the bar. */}
+            panel has room; «Μάρκες» is pushed to the end of its line so that its wider,
+            right-aligned panel lands inside the page as well. From xl up, six main categories fit
+            on one line and a seventh does not (the page is 82rem wide at most), so with more than
+            ONE_LINE_MAX the two even lines stay at every width; left to wrap on its own, the row
+            would drop «Μάρκες» alone onto a second line. overflow-x-clip is the backstop should
+            the catalogue outgrow this again: it clips sideways only, so the panels still hang
+            below the bar.
+            A panel lists its subcategories in one column, or in two once there are more than
+            ONE_COLUMN_MAX: the header is sticky, so a panel taller than the window cannot be
+            scrolled to, and nine rows in one column end below a 768 px laptop screen. */}
         <nav className="hidden overflow-x-clip border-t border-line lg:block" aria-label="Κατηγορίες">
           <ul className="container-page flex flex-wrap items-center gap-x-0.5 gap-y-1 py-1.5 text-sm font-medium whitespace-nowrap xl:text-[0.9375rem]">
             <li>
@@ -135,7 +146,7 @@ export function Header({ settings, tree, brands, customerName, canOrder, adminPr
             </li>
             {tree.map((cat, i) => (
               <Fragment key={cat.id}>
-                {tree.length > 4 && i === Math.ceil(tree.length / 2) && <li aria-hidden="true" className="h-0 basis-full xl:hidden" />}
+                {tree.length > 4 && i === Math.ceil(tree.length / 2) && <li aria-hidden="true" className={cn('h-0 basis-full', tree.length <= ONE_LINE_MAX && 'xl:hidden')} />}
                 <li className="group relative">
                   <Link
                     href={`/category/${cat.slug}`}
@@ -145,8 +156,8 @@ export function Header({ settings, tree, brands, customerName, canOrder, adminPr
                     {cat.children.length > 0 && <ChevronDown className="h-3.5 w-3.5 text-ink-500 transition-transform group-hover:rotate-180" />}
                   </Link>
                   {cat.children.length > 0 && (
-                    <div className="invisible absolute top-full left-0 z-50 w-80 pt-2 opacity-0 transition-[opacity,visibility] duration-150 group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100">
-                      <ul className="rounded-2xl border border-line bg-white p-2 shadow-lift">
+                    <div className={cn('invisible absolute top-full left-0 z-50 pt-2 opacity-0 transition-[opacity,visibility] duration-150 group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100', cat.children.length > ONE_COLUMN_MAX ? 'w-[36rem]' : 'w-80')}>
+                      <ul className={cn('rounded-2xl border border-line bg-white p-2 shadow-lift', cat.children.length > ONE_COLUMN_MAX && 'grid grid-cols-2 gap-x-1')}>
                         {cat.children.map((child) => (
                           <li key={child.id}>
                             <Link href={`/category/${child.slug}`} className="flex items-center gap-3 rounded-xl px-3 py-2.5 hover:bg-oil-50">

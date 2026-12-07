@@ -1,5 +1,6 @@
 import {
-  Bike, Boxes, Car, Cog, Droplet, Droplets, FlaskConical, Fuel, Gauge, Snowflake, SprayCan, Thermometer, Tractor, Truck, Wrench, Zap,
+  AirVent, Bike, Bolt, Boxes, Car, CarBattery, Cog, Disc3, Droplet, Droplets, FlaskConical, Fuel, Funnel, Gauge, LifeBuoy, MoveVertical, Snowflake, SprayCan, Thermometer, Tractor, Truck,
+  Wind, Wrench, Zap,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -21,6 +22,15 @@ export const CATEGORY_ICONS: Record<string, { icon: LucideIcon; label: string }>
   fuel: { icon: Fuel, label: 'Καύσιμο' },
   spray: { icon: SprayCan, label: 'Σπρέι' },
   grease: { icon: Boxes, label: 'Γράσα' },
+  parts: { icon: Bolt, label: 'Ανταλλακτικά' },
+  filter: { icon: Funnel, label: 'Φίλτρο' },
+  air: { icon: Wind, label: 'Φίλτρο αέρα' },
+  cabin: { icon: AirVent, label: 'Φίλτρο καμπίνας' },
+  spark: { icon: Zap, label: 'Μπουζί' },
+  battery: { icon: CarBattery, label: 'Μπαταρία' },
+  suspension: { icon: MoveVertical, label: 'Αμορτισέρ' },
+  pads: { icon: Disc3, label: 'Τακάκια' },
+  clutch: { icon: LifeBuoy, label: 'Συμπλέκτης' },
 };
 
 export function CategoryIcon({ name, className }: { name?: string | null; className?: string }) {

@@ -81,9 +81,14 @@ type Props = {
   children?: React.ReactNode;
   /** shown under the products, e.g. the explainer of a viscosity page */
   footer?: React.ReactNode;
+  /**
+   * shown in place of «Δεν βρέθηκαν προϊόντα» when the page itself holds no products (nothing searched, no filter ticked):
+   * a category the owner has not filled yet. That message speaks of searches and filters, which says nothing true there.
+   */
+  emptyState?: React.ReactNode;
 };
 
-export async function ProductListing({ pathname, searchParams, scope, title, eyebrow, description, crumbs, children, footer }: Props) {
+export async function ProductListing({ pathname, searchParams, scope, title, eyebrow, description, crumbs, children, footer, emptyState }: Props) {
   // a facet the page hides must not filter behind the visitor's back (?cat= on a category page, ?visc= on a viscosity page)
   const hidden = { hideBrands: Boolean(scope?.brandSlug), hideViscosities: Boolean(scope?.viscosity), hideCategories: Boolean(scope?.categorySlug) };
   const filters = { ...parseListingParams(searchParams), ...(hidden.hideCategories && { categories: [] }), ...(hidden.hideViscosities && { viscosities: [] }), ...(hidden.hideBrands && { brands: [] }), ...scope };
@@ -124,6 +129,8 @@ export async function ProductListing({ pathname, searchParams, scope, title, eye
               <ProductGrid products={listing.products} priorityCount={4} sizes={LISTING_IMAGE_SIZES} />
               <Pagination page={listing.page} pageCount={listing.pageCount} pathname={pathname} searchParams={searchParams} />
             </>
+          ) : emptyState && active === 0 && !filters.q ? (
+            emptyState
           ) : (
             <div className="rounded-3xl border border-dashed border-ink-200 bg-white px-6 py-16 text-center">
               <SearchX className="mx-auto h-10 w-10 text-ink-300" />

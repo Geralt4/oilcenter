@@ -294,6 +294,75 @@
       "name": "Γράσα",
       "icon": "grease",
       "description": "Γράσα λιθίου και πολλαπλών χρήσεων για ρουλεμάν, αρθρώσεις και γενική λίπανση."
+    },
+    {
+      "slug": "antallaktika",
+      "name": "Ανταλλακτικά",
+      "icon": "parts",
+      "description": "Ανταλλακτικά συντήρησης για το όχημά σας: φίλτρα, μπουζί, μπαταρίες, αμορτισέρ, τακάκια και συμπλέκτες."
+    },
+    {
+      "slug": "filtro-ladiou",
+      "parent": "antallaktika",
+      "name": "Φίλτρο Λαδιού",
+      "icon": "filter",
+      "description": "Φίλτρα λαδιού κινητήρα, για αλλαγή μαζί με το λάδι σε κάθε σέρβις."
+    },
+    {
+      "slug": "filtro-kafsimou",
+      "parent": "antallaktika",
+      "name": "Φίλτρο Καυσίμου",
+      "icon": "fuel",
+      "description": "Φίλτρα καυσίμου βενζίνης και πετρελαίου."
+    },
+    {
+      "slug": "filtro-aera",
+      "parent": "antallaktika",
+      "name": "Φίλτρο Αέρα",
+      "icon": "air",
+      "description": "Φίλτρα αέρα κινητήρα."
+    },
+    {
+      "slug": "filtro-kampinas",
+      "parent": "antallaktika",
+      "name": "Φίλτρο Καμπίνας",
+      "icon": "cabin",
+      "description": "Φίλτρα καμπίνας, για καθαρό αέρα στο εσωτερικό του οχήματος."
+    },
+    {
+      "slug": "mpouzi",
+      "parent": "antallaktika",
+      "name": "Μπουζί",
+      "icon": "spark",
+      "description": "Μπουζί (σπινθηριστές) για βενζινοκινητήρες."
+    },
+    {
+      "slug": "mpataria",
+      "parent": "antallaktika",
+      "name": "Μπαταρία",
+      "icon": "battery",
+      "description": "Μπαταρίες εκκίνησης οχημάτων."
+    },
+    {
+      "slug": "amortiser",
+      "parent": "antallaktika",
+      "name": "Αμορτισέρ",
+      "icon": "suspension",
+      "description": "Αμορτισέρ ανάρτησης."
+    },
+    {
+      "slug": "takakia",
+      "parent": "antallaktika",
+      "name": "Τακάκια",
+      "icon": "pads",
+      "description": "Τακάκια φρένων."
+    },
+    {
+      "slug": "symplektis",
+      "parent": "antallaktika",
+      "name": "Συμπλέκτης",
+      "icon": "clutch",
+      "description": "Σετ και εξαρτήματα συμπλέκτη."
     }
   ],
   "products": [
