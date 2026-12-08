@@ -1004,19 +1004,57 @@ async function main() {
     await hook(1796, TX_P3, RP3);
     check("I4: a paid attempt is not moved back to 'processing' by a later 'A'", (await attemptOf(RP3))?.status === 'paid' && (await pendingEvents(oP3.id)).length === 1, { attempt: await attemptOf(RP3), events: await pendingEvents(oP3.id) });
 
-    // A failed attempt is never moved back to 'processing' by a later 'A' (neither return nor webhook).
+    // Card declined (1798, tx X) → then IRIS pending ('A', tx Y) on the same order code → attempt moves to 'processing' and retry is refused.
     fromIp('198.51.100.113');
     const RP4 = '9515982136489104';
-    const TX_P4 = '3fa85f64-5717-4562-b3fc-2c963f66a104';
+    const TX_P4_CARD = '3fa85f64-5717-4562-b3fc-2c963f66a104';
+    const TX_P4_IRIS = '3fa85f64-5717-4562-b3fc-2c963f66a105';
     const oP4 = await addOrder('OC-TEST-VIVA-P4', RP4, 1999);
     await newAttempt(oP4.id, RP4);
     canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP4, merchantTrns: 'OC-TEST-VIVA-P4' });
-    await hook(1798, TX_P4, RP4);
-    check("I4: (setup) 1798 marks the attempt 'failed'", (await attemptOf(RP4))?.status === 'failed', await attemptOf(RP4));
+    await hook(1798, TX_P4_CARD, RP4);
+    check("I4: (setup) 1798 for declined card marks the attempt 'failed'", (await attemptOf(RP4))?.status === 'failed', await attemptOf(RP4));
     canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP4, merchantTrns: 'OC-TEST-VIVA-P4' });
-    await ret(`t=${TX_P4}&s=${RP4}`);
-    await hook(1796, TX_P4, RP4);
-    check("I4: a failed attempt is not moved to 'processing' by a later 'A' (return or webhook)", (await attemptOf(RP4))?.status === 'failed' && (await pendingEvents(oP4.id)).length === 0, { attempt: await attemptOf(RP4), events: await pendingEvents(oP4.id) });
+    await ret(`t=${TX_P4_IRIS}&s=${RP4}`);
+    check("I4: a failed attempt IS moved to 'processing' by a later 'A' on return (with one event)", (await attemptOf(RP4))?.status === 'processing' && (await attemptOf(RP4))?.transactionId === TX_P4_IRIS && (await pendingEvents(oP4.id)).length === 1, { attempt: await attemptOf(RP4), events: await pendingEvents(oP4.id) });
+    const retryAfterDecline = await retryCardPayment(oP4.number, oP4.accessToken);
+    check('I4: retryCardPayment is refused once IRIS pending moves the failed attempt to processing', retryAfterDecline.ok === false && retryAfterDecline.message.includes('σε επεξεργασία'), retryAfterDecline);
+
+    // Same transition through the webhook: declined card (1798) → webhook 1796 with read-back 'A'.
+    fromIp('198.51.100.114');
+    const RP5 = '9515982136489105';
+    const TX_P5_CARD = '3fa85f64-5717-4562-b3fc-2c963f66a106';
+    const TX_P5_IRIS = '3fa85f64-5717-4562-b3fc-2c963f66a107';
+    const oP5 = await addOrder('OC-TEST-VIVA-P5', RP5, 1999);
+    await newAttempt(oP5.id, RP5);
+    canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP5, merchantTrns: 'OC-TEST-VIVA-P5' });
+    await hook(1798, TX_P5_CARD, RP5);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP5, merchantTrns: 'OC-TEST-VIVA-P5' });
+    await hook(1796, TX_P5_IRIS, RP5);
+    check("I4: webhook 1796 with read-back 'A' also moves a failed attempt to 'processing' (one event)", (await attemptOf(RP5))?.status === 'processing' && (await attemptOf(RP5))?.transactionId === TX_P5_IRIS && (await pendingEvents(oP5.id)).length === 1, { attempt: await attemptOf(RP5), events: await pendingEvents(oP5.id) });
+
+    // IRIS pending (tx Y) → late 1798 for older tx X is ignored; 1798 for tx Y clears 'processing' once and lets the 2-hour sweep cancel the order.
+    fromIp('198.51.100.115');
+    const RP6 = '9515982136489106';
+    const TX_P6_OLD = '3fa85f64-5717-4562-b3fc-2c963f66a108';
+    const TX_P6_IRIS = '3fa85f64-5717-4562-b3fc-2c963f66a109';
+    const oP6 = await addOrder('OC-TEST-VIVA-P6', RP6, 1999);
+    await newAttempt(oP6.id, RP6);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP6, merchantTrns: 'OC-TEST-VIVA-P6' });
+    await hook(1796, TX_P6_IRIS, RP6);
+    canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP6, merchantTrns: 'OC-TEST-VIVA-P6' });
+    const hookOldFail = await hook(1798, TX_P6_OLD, RP6);
+    check("I4: a late 1798 for an older transaction does not undo a 'processing' IRIS payment", hookOldFail.status === 200 && (await attemptOf(RP6))?.status === 'processing' && (await attemptOf(RP6))?.transactionId === TX_P6_IRIS && (await failedEvents(oP6.id)) === 0, { attempt: await attemptOf(RP6), failed: await failedEvents(oP6.id) });
+
+    const hookIrisFail = await hook(1798, TX_P6_IRIS, RP6);
+    check("I4: 1798 for the pending IRIS transaction moves the attempt to 'failed' with one failed event", hookIrisFail.status === 200 && (await attemptOf(RP6))?.status === 'failed' && (await failedEvents(oP6.id)) === 1, { attempt: await attemptOf(RP6), failed: await failedEvents(oP6.id) });
+    check('I4: hasProcessingPayment is false once the pending IRIS payment fails', (await hasProcessingPayment(oP6.id)) === false);
+    await hook(1798, TX_P6_IRIS, RP6);
+    check('I4: repeating 1798 for the failed IRIS transaction adds no second event', (await failedEvents(oP6.id)) === 1, await failedEvents(oP6.id));
+    await db.update(orders).set({ createdAt: threeHoursAgo }).where(eq(orders.id, oP6.id));
+    await db.update(paymentAttempts).set({ createdAt: threeHoursAgo }).where(eq(paymentAttempts.orderId, oP6.id));
+    await releaseAbandonedCardOrders();
+    check('I4: the abandoned-order sweep can now cancel the order once older than 2 hours', (await orderRow(oP6.id)).status === 'cancelled', (await orderRow(oP6.id)).status);
   }
 
   console.log('J. Mails after a paid settlement');

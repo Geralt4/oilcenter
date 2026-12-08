@@ -55,11 +55,11 @@ export async function GET(request: Request) {
       return NextResponse.redirect(`${siteUrl()}/order/${order.number}?t=${order.accessToken}&payment=success`);
     }
     // Viva sends the buyer to the Success URL for a payment that is still pending as well (status A, e.g. IRIS):
-    // mark the attempt processing (as Stripe does) so «pay again» and the 2-hour abandoned-order sweep leave it alone.
+    // mark the attempt processing (from created or an earlier failed try on the same checkout) so «pay again» and the 2-hour sweep leave it alone.
     if (tx.statusId === 'A') {
       if (tx.orderCode === orderCode) {
         const order = await findOrderByPayment('viva', orderCode, tx.merchantTrns);
-        if (order && (await setAttemptStatus('viva', orderCode, 'processing', transactionId, ['created']))) {
+        if (order && (await setAttemptStatus('viva', orderCode, 'processing', transactionId, ['created', 'failed']))) {
           await addOrderEvent(order.id, 'payment', `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${transactionId}).`);
         }
       }

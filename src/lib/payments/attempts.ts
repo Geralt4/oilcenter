@@ -68,8 +68,9 @@ export async function claimAttemptStatus(
 }
 
 /**
- * Moves an attempt to a new status (optionally only from certain statuses) and reports whether it changed, which is how
- * callers avoid writing the same order event twice when a gateway repeats a notification.
+ * Moves an attempt to a new status (optionally only from certain statuses, and optionally only when it still holds a given
+ * transaction id) and reports whether it changed, which is how callers avoid writing the same order event twice when a gateway
+ * repeats a notification.
  */
 export async function setAttemptStatus(
   provider: string,
@@ -78,8 +79,14 @@ export async function setAttemptStatus(
   transactionId: string | null,
   onlyFrom?: PaymentAttemptStatus[],
   exec: Executor = db,
+  onlyTransactionId?: string,
 ): Promise<boolean> {
-  const where = and(eq(paymentAttempts.provider, provider), eq(paymentAttempts.ref, ref), onlyFrom ? inArray(paymentAttempts.status, onlyFrom) : undefined);
+  const where = and(
+    eq(paymentAttempts.provider, provider),
+    eq(paymentAttempts.ref, ref),
+    onlyFrom ? inArray(paymentAttempts.status, onlyFrom) : undefined,
+    onlyTransactionId !== undefined ? eq(paymentAttempts.transactionId, onlyTransactionId) : undefined,
+  );
   const changed = await exec.update(paymentAttempts).set({ status, transactionId }).where(where).returning({ id: paymentAttempts.id });
   return changed.length > 0;
 }

@@ -86,14 +86,18 @@ export async function POST(request: Request) {
     if (eventType === EVENT_PAYMENT_CREATED) {
       if (tx.paid) {
         await settleCardPayment(order, { provider: 'viva', ref: transactionId, amountCents: tx.amountCents, currency: tx.currency, attemptRef: orderCode });
-      } else if (tx.statusId === 'A' && (await setAttemptStatus('viva', orderCode, 'processing', transactionId, ['created']))) {
-        // Delayed payment still settling (e.g. IRIS): mark processing so retryCardPayment and the 2-hour sweep leave it alone.
+      } else if (tx.statusId === 'A' && (await setAttemptStatus('viva', orderCode, 'processing', transactionId, ['created', 'failed']))) {
+        // Delayed payment still settling (e.g. IRIS, including after an earlier declined card on the same checkout):
+        // mark processing so retryCardPayment and the 2-hour sweep leave it alone.
         await addOrderEvent(order.id, 'payment', `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${transactionId}).`);
       }
     } else if (!tx.paid && order.paymentStatus !== 'paid') {
-      // One event per checkout: the status move is the guard against Viva repeating the notification. The order itself is
-      // left as it is: the buyer may retry, or still pay (a later 1796 settles it normally).
-      if (await setAttemptStatus('viva', orderCode, 'failed', transactionId, ['created'])) {
+      // One event per transition: a created attempt fails directly, while a processing attempt (e.g. IRIS) is only released
+      // by its OWN failure — a late 1798 for an earlier declined card on the same checkout must not undo a pending IRIS payment.
+      const moved =
+        (await setAttemptStatus('viva', orderCode, 'failed', transactionId, ['created'])) ||
+        (await setAttemptStatus('viva', orderCode, 'failed', transactionId, ['processing'], undefined, transactionId));
+      if (moved) {
         await addOrderEvent(order.id, 'payment', `Η πληρωμή με κάρτα απέτυχε (viva, αναφορά ${transactionId}).`);
       }
     }
