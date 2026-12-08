@@ -1,10 +1,12 @@
+import { NextResponse } from 'next/server';
 import { getAdmin } from '@/lib/auth/session';
 import { ordersOpen } from '@/lib/commerce-flag';
+import { readJsonLimited } from '@/lib/form-size';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
 import { getSettings } from '@/lib/settings.server';
 import { isBot, recordEvent, StatEvent } from '@/lib/stats';
 
-/** Receives the storefront's statistics beacons (src/lib/track.ts). Always answers 204: the page never waits on it. */
+/** Receives the storefront's statistics beacons (src/lib/track.ts). Always answers 204 (413 if oversized): the page never waits on it. */
 export async function POST(request: Request) {
   const done = new Response(null, { status: 204 });
   try {
@@ -14,7 +16,10 @@ export async function POST(request: Request) {
     const ip = await clientIp();
     if (!(await rateLimit(`stats:${ip}`, 180, 5 * 60 * 1000)).ok) return done;
 
-    const event = StatEvent.safeParse(await request.json().catch(() => null));
+    // Largest valid StatEvent is `view` (path <= 200 chars, ref <= 300 chars, w <= 10000): <= 3.1 KB even if every char is \uXXXX-escaped.
+    const body = await readJsonLimited(request, 4 * 1024);
+    if (!body.ok) return body.tooLarge ? NextResponse.json({ error: 'too_large' }, { status: 413 }) : done;
+    const event = StatEvent.safeParse(body.value);
     if (!event.success) return done;
     if (await getAdmin()) return done;
 

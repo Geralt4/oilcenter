@@ -54,7 +54,7 @@ async function freshViva(tag: string): Promise<typeof import('../src/lib/payment
 
 // ---- network mock -------------------------------------------------------------------------------------------------
 
-type Call = { url: string; method: string; headers: Record<string, string>; body: string | null };
+type Call = { url: string; method: string; headers: Record<string, string>; body: string | null; signal: AbortSignal | null };
 type Kind = 'token' | 'order' | 'transaction' | 'webhook-key';
 
 const ROUTES: [RegExp, Kind][] = [
@@ -68,6 +68,8 @@ const ROUTES: [RegExp, Kind][] = [
 ];
 const calls: Call[] = [];
 const unexpected: string[] = [];
+const missingSignal: string[] = [];
+const seenKinds = new Set<Kind>();
 // canned replies; the order reply is RAW TEXT on purpose (the code must not JSON.parse the 16-digit code)
 const canned = {
   tokenStatus: 200,
@@ -77,6 +79,8 @@ const canned = {
   orderBody: '{"orderCode":9515982136481235}',
   txStatus: 200,
   txBody: '{}',
+  /** when true, transaction fetches never resolve unless their AbortSignal fires */
+  hangTransaction: false,
   keyStatus: 200,
   keyBody: '{"Key":"verify-key-123"}',
 };
@@ -89,15 +93,28 @@ function installFetchMock() {
     const method = (init?.method ?? 'GET').toUpperCase();
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = typeof init?.body === 'string' ? init.body : null;
-    calls.push({ url, method, headers, body });
+    const signal = init?.signal ?? null;
+    calls.push({ url, method, headers, body, signal });
     const kind = kindOf(url);
     if (!kind) {
       unexpected.push(`${method} ${url}`);
       throw new Error(`test: unexpected network call ${method} ${url}`);
     }
+    seenKinds.add(kind);
+    if (!(signal instanceof AbortSignal)) missingSignal.push(`${method} ${url}`);
     if (kind === 'token') return new Response(canned.tokenStatus === 200 ? '{"access_token":"tok-test","expires_in":3600}' : 'denied', { status: canned.tokenStatus });
     if (kind === 'order') return new Response(canned.orderBody, { status: canned.orderQueue.shift() ?? canned.orderStatus });
-    if (kind === 'transaction') return new Response(canned.txBody, { status: canned.txStatus });
+    if (kind === 'transaction') {
+      if (canned.hangTransaction) {
+        return new Promise<Response>((_, reject) => {
+          if (!signal) return;
+          const onAbort = () => reject(signal.reason ?? new Error('aborted'));
+          if (signal.aborted) onAbort();
+          else signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return new Response(canned.txBody, { status: canned.txStatus });
+    }
     return new Response(canned.keyStatus === 200 ? canned.keyBody : 'nope', { status: canned.keyStatus });
   }) as typeof fetch;
 }
@@ -1017,6 +1034,65 @@ async function main() {
   check('J: the customer gets exactly one confirmation', confirmationsJ === 1, confirmationsJ);
   check("J: the owner gets exactly one 'Πληρώθηκε με κάρτα:' mail", paidMailsJ === 1, paidMailsJ);
   delete process.env.ORDERS_NOTIFY_EMAIL;
+
+  console.log('K. Viva fetch timeouts and webhook body size limit');
+  {
+    check('K: default Viva timeout is 15 s', viva.VIVA_TIMEOUT_MS === 15_000 && viva.vivaLimits.timeoutMs === 15_000, { default: viva.VIVA_TIMEOUT_MS, current: viva.vivaLimits.timeoutMs });
+    // Confirm a 401 retry creates a brand-new AbortSignal inside call() rather than sharing one across attempts.
+    const beforeRetry = calls.length;
+    canned.orderQueue = [401, 200];
+    await viva.vivaCreateOrder({ amountCents: 1000, orderNumber: 'OC-TEST-VIVA-SIG', email: 'b@example.com', fullName: 'A B', phone: '6900000000' });
+    const retryOrders = calls.slice(beforeRetry).filter((c) => kindOf(c.url) === 'order');
+    check('K: a 401 retry creates a fresh AbortSignal for the second attempt', retryOrders.length === 2 && retryOrders[0].signal instanceof AbortSignal && retryOrders[1].signal instanceof AbortSignal && retryOrders[0].signal !== retryOrders[1].signal, retryOrders.length);
+
+    // Every fetch made by viva.ts across the entire run (including webhook-key) carried an AbortSignal.
+    viva.clearVivaWebhookKeyCache();
+    await viva.vivaWebhookVerificationKey();
+    check('K: every fetch made by viva.ts carries an AbortSignal (token, order, transaction, webhook-key)', missingSignal.length === 0 && (['token', 'order', 'transaction', 'webhook-key'] as const).every((k) => seenKinds.has(k)), { missingSignal, kinds: [...seenKinds] });
+
+    // A hanging transaction fetch that respects the signal rejects quickly when timeoutMs is shortened.
+    const savedTimeout = viva.vivaLimits.timeoutMs;
+    // AbortSignal.timeout timers are unref'd in Node, so keep the loop alive briefly while the mocked fetch hangs.
+    const keepAlive = setInterval(() => undefined, 20);
+    viva.vivaLimits.timeoutMs = 40;
+    canned.hangTransaction = true;
+    try {
+      const started = Date.now();
+      const err = await viva.vivaRetrieveTransaction(TX_ID).then(() => null, (e: Error) => e);
+      const elapsed = Date.now() - started;
+      check('K: a hanging transaction fetch makes vivaRetrieveTransaction reject on timeout', err !== null && err.name === 'TimeoutError' && elapsed < 2_000, { name: err?.name, message: err?.message, elapsed });
+
+      fromIp('198.51.100.120');
+      const locTimeout = (await ret(`t=${TX_ID}&s=${CODE_BEYOND_SAFE}`)).headers.get('location') ?? '';
+      check('K: a Viva timeout on the return route redirects to ?payment=pending', locTimeout === `${siteUrl()}/order-status?payment=pending`, locTimeout);
+
+      const hookTimeout = await hook(1796, TX_ID, CODE_BEYOND_SAFE);
+      check('K: a Viva timeout on the webhook answers 500 so Viva retries', hookTimeout.status === 500, hookTimeout.status);
+    } finally {
+      clearInterval(keepAlive);
+      canned.hangTransaction = false;
+      viva.vivaLimits.timeoutMs = savedTimeout;
+    }
+
+    // Webhook body over 64 KB: refused with 413 and zero Viva calls (both streamed and with Content-Length).
+    fromIp('198.51.100.121');
+    const callsBeforeBig = calls.length;
+    const bigPayload = JSON.stringify({ EventTypeId: 1796, EventData: { TransactionId: TX_ID, OrderCode: CODE_BEYOND_SAFE, pad: 'x'.repeat(65 * 1024) } });
+    const streamedBig = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(bigPayload));
+        controller.close();
+      },
+    });
+    const resBigStream = await webhook.POST(new Request('https://shop.example/api/payments/viva/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: streamedBig, duplex: 'half' } as RequestInit));
+    const bodyBigStream = (await resBigStream.json()) as { error?: string };
+    check('K: webhook with a streamed body over 64 KB answers 413 too_large', resBigStream.status === 413 && bodyBigStream.error === 'too_large', { status: resBigStream.status, body: bodyBigStream });
+
+    const resBigLen = await webhook.POST(new Request('https://shop.example/api/payments/viva/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(70 * 1024) }, body: '{}' }));
+    const bodyBigLen = (await resBigLen.json()) as { error?: string };
+    check('K: webhook declaring Content-Length over 64 KB also answers 413 too_large', resBigLen.status === 413 && bodyBigLen.error === 'too_large', { status: resBigLen.status, body: bodyBigLen });
+    check('K: oversized webhook bodies make no Viva call', calls.length === callsBeforeBig, calls.slice(callsBeforeBig).map((c) => c.url));
+  }
 
   console.log('8. Closed gates');
   process.env.COMMERCE_ENABLED = 'false';

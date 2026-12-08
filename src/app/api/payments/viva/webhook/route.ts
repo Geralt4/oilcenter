@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { commerceEnabled } from '@/lib/commerce-flag';
+import { readTextLimited } from '@/lib/form-size';
 import { addOrderEvent } from '@/lib/orders';
 import { findOrderByPayment, setAttemptStatus } from '@/lib/payments/attempts';
 import { reportUnmatchedPayment, settleCardPayment } from '@/lib/payments/settle';
@@ -33,7 +34,10 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   if (!commerceEnabled()) return NextResponse.json({ error: 'commerce_disabled' }, { status: 503 });
-  const text = await request.text();
+  // Viva webhook events are small JSON payloads; keep the raw text (for the 16-digit OrderCode regex) under a streaming 64 KB cap.
+  const body = await readTextLimited(request, 64 * 1024);
+  if (!body.ok) return NextResponse.json({ error: body.tooLarge ? 'too_large' : 'bad_json' }, { status: body.tooLarge ? 413 : 400 });
+  const text = body.text;
   let payload: { EventTypeId?: number; EventData?: { TransactionId?: string; StatusId?: string } };
   try {
     const parsed: unknown = JSON.parse(text);

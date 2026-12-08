@@ -20,6 +20,16 @@ async function main() {
   // Set BEFORE importing: the flag is read per call, but every module here should see the restricted deployment.
   process.env.COMMERCE_ENABLED = 'false';
   dir = await cloneDatabase('oc-sec-');
+  // Stub next/headers so route handlers calling clientIp() / getAdmin() work outside a Next.js request scope.
+  const requestHeaders = new Map<string, string>();
+  const headersPath = require.resolve('next/headers');
+  require.cache[headersPath] = {
+    id: headersPath, filename: headersPath, loaded: true,
+    exports: {
+      headers: async () => ({ get: (name: string) => requestHeaders.get(name.toLowerCase()) ?? null }),
+      cookies: async () => ({ get: () => undefined }),
+    },
+  } as unknown as NodeJS.Module;
   const { eq, sql } = await import('drizzle-orm');
   const { client, db } = await import('../src/lib/db');
   const { orders } = await import('../src/lib/db/schema');
@@ -779,13 +789,50 @@ async function main() {
   }
 
   console.log('Request-size boundaries');
-  const { readJsonLimited } = await import('../src/lib/form-size');
+  const { readJsonLimited, readTextLimited } = await import('../src/lib/form-size');
+  const okText = await readTextLimited(new Request('http://localhost/x', { method: 'POST', body: '{"OrderCode":9515982136481235}' }), 1024);
+  check('readTextLimited returns valid UTF-8 raw text within the cap', okText.ok && okText.text === '{"OrderCode":9515982136481235}');
+  const bigText = await readTextLimited(new Request('http://localhost/x', { method: 'POST', body: 'x'.repeat(5000) }), 1024);
+  check('readTextLimited refuses an oversized streamed body', !bigText.ok && bigText.tooLarge);
   const okBody = await readJsonLimited(new Request('http://localhost/x', { method: 'POST', body: JSON.stringify({ lines: [] }), headers: { 'Content-Type': 'application/json' } }), 1024);
   check('valid JSON within the cap is parsed', okBody.ok && JSON.stringify(okBody.value) === '{"lines":[]}');
   const bigBody = await readJsonLimited(new Request('http://localhost/x', { method: 'POST', body: 'x'.repeat(5000) }), 1024);
   check('an oversized streamed body is refused', !bigBody.ok && bigBody.tooLarge);
   const badJson = await readJsonLimited(new Request('http://localhost/x', { method: 'POST', body: '{not json' }), 1024);
   check('malformed JSON is refused separately from an oversized body', !badJson.ok && !badJson.tooLarge);
+
+  {
+    const { POST: postTrack } = await import('../src/app/api/t/route');
+    const savedFlag = process.env.COMMERCE_ENABLED;
+    delete process.env.COMMERCE_ENABLED;
+    requestHeaders.set('x-forwarded-for', '198.51.100.201');
+    try {
+      const cartBig = await postCart(new Request('http://localhost/api/cart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lines: [], pad: 'x'.repeat(33 * 1024) }) }));
+      const cartBigBody = await cartBig.json();
+      const trackBigPayload = JSON.stringify({ t: 'view', path: '/', ref: 'x'.repeat(5 * 1024) });
+      const trackBig = await postTrack(new Request('http://localhost/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: trackBigPayload }));
+      const trackBigBody = await trackBig.json();
+      check('/api/t answers an oversized body identically to /api/cart (413 too_large)', trackBig.status === 413 && trackBig.status === cartBig.status && JSON.stringify(trackBigBody) === JSON.stringify(cartBigBody) && trackBigBody.error === 'too_large', { cart: [cartBig.status, cartBigBody], track: [trackBig.status, trackBigBody] });
+
+      const streamedTrackBig = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(trackBigPayload));
+          controller.close();
+        },
+      });
+      const trackStreamed = await postTrack(new Request('http://localhost/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: streamedTrackBig, duplex: 'half' } as RequestInit));
+      const trackStreamedBody = await trackStreamed.json();
+      check('/api/t also refuses a streamed body over 4 KB without Content-Length', trackStreamed.status === 413 && trackStreamedBody.error === 'too_large', { status: trackStreamed.status, body: trackStreamedBody });
+
+      const trackSmall = await postTrack(new Request('http://localhost/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: JSON.stringify({ t: 'click', what: 'call' }) }));
+      const trackBad = await postTrack(new Request('http://localhost/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: '{bad json' }));
+      check('/api/t still answers 204 for valid and malformed small beacons', trackSmall.status === 204 && trackBad.status === 204, [trackSmall.status, trackBad.status]);
+    } finally {
+      requestHeaders.delete('x-forwarded-for');
+      if (savedFlag === undefined) delete process.env.COMMERCE_ENABLED;
+      else process.env.COMMERCE_ENABLED = savedFlag;
+    }
+  }
 
   console.log('Staged admin uploads');
   const path = (await import('node:path')).default;
