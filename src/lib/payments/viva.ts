@@ -23,6 +23,13 @@ const ACCOUNTS = TEST_BASE || (LIVE ? 'https://accounts.vivapayments.com' : 'htt
 const API = TEST_BASE || (LIVE ? 'https://api.vivapayments.com' : 'https://demo-api.vivapayments.com');
 const WEB = TEST_BASE || (LIVE ? 'https://www.vivapayments.com' : 'https://demo.vivapayments.com');
 
+export type VivaSetting = 'VIVA_CLIENT_ID' | 'VIVA_CLIENT_SECRET' | 'VIVA_SOURCE_CODE' | 'VIVA_MERCHANT_ID' | 'VIVA_API_KEY';
+
+/** Pasting a Viva credential with a trailing space or newline must not break checkout or webhook verification. */
+export function vivaEnv(name: VivaSetting): string {
+  return process.env[name]?.trim() ?? '';
+}
+
 /**
  * Optional allow-list for the webhook: VIVA_WEBHOOK_IPS="40.127.253.112/28,51.12.157.0/28,1.2.3.4". Entries are IPv4 addresses,
  * IPv4 CIDR ranges (Viva publishes its addresses as /28 ranges) or exact IPv6 addresses. Unset = everyone (the payload is only
@@ -71,19 +78,25 @@ export function vivaWebhookIpAllowed(ip: string): boolean {
 }
 
 export function vivaConfigured(): boolean {
-  return Boolean(process.env.VIVA_CLIENT_ID && process.env.VIVA_CLIENT_SECRET && process.env.VIVA_SOURCE_CODE);
+  return Boolean(vivaEnv('VIVA_CLIENT_ID') && vivaEnv('VIVA_CLIENT_SECRET') && vivaEnv('VIVA_SOURCE_CODE'));
 }
+
+/** Per-request timeout on Viva's API (matches Resend in src/lib/email.ts): a silent Viva endpoint must not hold checkout, return or webhook indefinitely. */
+export const VIVA_TIMEOUT_MS = 15_000;
+/** Tests shorten this so a hanging Viva fetch times out in milliseconds instead of waiting 15 s. */
+export const vivaLimits = { timeoutMs: VIVA_TIMEOUT_MS };
 
 let cachedToken: { value: string; expiresAt: number } | null = null;
 
 async function accessToken(): Promise<string> {
   if (cachedToken && cachedToken.expiresAt > Date.now() + 30_000) return cachedToken.value;
-  const basic = Buffer.from(`${process.env.VIVA_CLIENT_ID}:${process.env.VIVA_CLIENT_SECRET}`).toString('base64');
+  const basic = Buffer.from(`${vivaEnv('VIVA_CLIENT_ID')}:${vivaEnv('VIVA_CLIENT_SECRET')}`).toString('base64');
   const res = await fetch(`${ACCOUNTS}/connect/token`, {
     method: 'POST',
     headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: 'grant_type=client_credentials',
     cache: 'no-store',
+    signal: AbortSignal.timeout(vivaLimits.timeoutMs),
   });
   if (!res.ok) throw new Error(`Viva token request failed (${res.status})`);
   const json = (await res.json()) as { access_token: string; expires_in: number };
@@ -93,7 +106,11 @@ async function accessToken(): Promise<string> {
 
 /** A call with the bearer token. A rejected token (secret rotated, token revoked) is dropped and the call repeated once. */
 async function authorised(url: string, init: RequestInit): Promise<Response> {
-  const call = async () => fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${await accessToken()}` }, cache: 'no-store' });
+  const call = async () => {
+    const token = await accessToken();
+    // Fresh signal per attempt so a 401 retry gets its own full timeout window.
+    return fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` }, cache: 'no-store', signal: AbortSignal.timeout(vivaLimits.timeoutMs) });
+  };
   let res = await call();
   if (res.status === 401) {
     cachedToken = null;
@@ -107,6 +124,14 @@ function extractOrderCode(body: string): string | null {
   return body.match(/"orderCode"\s*:\s*"?(\d{10,20})"?/i)?.[1] ?? null;
 }
 
+/** Viva's phone prefill uses digits and an optional leading +. Returns '' when there are no digits. */
+export function vivaPhone(raw: string): string {
+  const text = raw.trim();
+  const digits = text.replace(/\D/g, '');
+  if (!digits) return '';
+  return text.startsWith('+') ? `+${digits}` : digits;
+}
+
 export async function vivaCreateOrder(input: {
   amountCents: number;
   orderNumber: string;
@@ -114,23 +139,34 @@ export async function vivaCreateOrder(input: {
   fullName: string;
   phone: string;
 }): Promise<{ orderCode: string; redirectUrl: string }> {
-  const res = await authorised(`${API}/checkout/v2/orders`, {
+  const sourceCode = vivaEnv('VIVA_SOURCE_CODE');
+  const order = (customer: Record<string, string>) => authorised(`${API}/checkout/v2/orders`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       amount: input.amountCents,
       customerTrns: `Παραγγελία ${input.orderNumber} — Oil Center`,
       merchantTrns: input.orderNumber,
-      customer: { email: input.email, fullName: input.fullName, phone: input.phone, countryCode: 'GR', requestLang: 'el-GR' },
+      customer,
       paymentTimeout: 1800,
       preauth: false,
       allowRecurring: false,
       maxInstallments: 0,
       paymentNotification: false,
       disableCash: true,
-      sourceCode: process.env.VIVA_SOURCE_CODE,
+      sourceCode,
     }),
   });
+  const minimal = { countryCode: 'GR', requestLang: 'el-GR' };
+  const phone = vivaPhone(input.phone);
+  let res = await order({ email: input.email, fullName: input.fullName, ...(phone ? { phone } : {}), ...minimal });
+  if (res.status === 400) {
+    // Viva can ask the buyer for details itself. A validation refusal gets one retry without the prefill.
+    // The validation reply may echo customer details, so log only the status and the order number.
+    await res.body?.cancel().catch(() => undefined);
+    console.warn(`[viva] create order for ${input.orderNumber} refused (400), retrying without the buyer's details`);
+    res = await order(minimal);
+  }
   const text = await res.text();
   const orderCode = extractOrderCode(text);
   if (!res.ok || !orderCode) throw new Error(`Viva create order failed (${res.status}): ${text.slice(0, 300)}`);
@@ -179,8 +215,9 @@ export async function vivaRetrieveTransaction(transactionId: string): Promise<Vi
  * Used by the webhook and by the buyer's return, so a crafted return URL cannot report someone else's payment either.
  */
 export function vivaTransactionIsOurs(tx: Pick<VivaTransaction, 'sourceCode'>): boolean {
-  const mine = process.env.VIVA_SOURCE_CODE;
-  return !(tx.sourceCode && mine && tx.sourceCode !== mine);
+  const mine = vivaEnv('VIVA_SOURCE_CODE');
+  const reported = tx.sourceCode?.trim();
+  return !(reported && mine && reported !== mine);
 }
 
 /** How long a verification key found at Viva is kept: it is a fixed value of the merchant account, asked for once when a webhook is registered. */
@@ -197,7 +234,7 @@ export function clearVivaWebhookKeyCache(): void {
  * every hit into a call to Viva's API. Tied to the credentials it was fetched with; a failed lookup is never kept.
  */
 export async function vivaWebhookVerificationKeyCached(): Promise<string> {
-  const credentials = `${process.env.VIVA_ENV ?? ''}|${process.env.VIVA_MERCHANT_ID ?? ''}|${process.env.VIVA_API_KEY ?? ''}`;
+  const credentials = `${process.env.VIVA_ENV ?? ''}|${vivaEnv('VIVA_MERCHANT_ID')}|${vivaEnv('VIVA_API_KEY')}`;
   if (keyCache && keyCache.forCredentials === credentials && keyCache.until > Date.now()) return keyCache.key;
   const key = await vivaWebhookVerificationKey();
   keyCache = { forCredentials: credentials, key, until: Date.now() + KEY_CACHE_MS };
@@ -206,10 +243,15 @@ export async function vivaWebhookVerificationKeyCached(): Promise<string> {
 
 /** Viva verifies a webhook URL with a GET that must echo back this key. Needs Merchant ID + API key (basic auth). */
 export async function vivaWebhookVerificationKey(): Promise<string> {
-  const { VIVA_MERCHANT_ID, VIVA_API_KEY } = process.env;
-  if (!VIVA_MERCHANT_ID || !VIVA_API_KEY) throw new Error('VIVA_MERCHANT_ID / VIVA_API_KEY are not set');
-  const basic = Buffer.from(`${VIVA_MERCHANT_ID}:${VIVA_API_KEY}`).toString('base64');
-  const res = await fetch(`${WEB}/api/messages/config/token`, { headers: { Authorization: `Basic ${basic}` }, cache: 'no-store' });
+  const merchant = vivaEnv('VIVA_MERCHANT_ID');
+  const apiKey = vivaEnv('VIVA_API_KEY');
+  if (!merchant || !apiKey) throw new Error('VIVA_MERCHANT_ID / VIVA_API_KEY are not set');
+  const basic = Buffer.from(`${merchant}:${apiKey}`).toString('base64');
+  const res = await fetch(`${WEB}/api/messages/config/token`, {
+    headers: { Authorization: `Basic ${basic}` },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(vivaLimits.timeoutMs),
+  });
   if (!res.ok) throw new Error(`Viva webhook key request failed (${res.status})`);
   // Viva's own pages disagree on the casing of the reply ("Key" vs "key"): accept both, and never answer with an empty key
   const body = (await res.json()) as { Key?: string; key?: string };

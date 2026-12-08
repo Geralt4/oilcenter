@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { commerceEnabled } from '@/lib/commerce-flag';
+import { addOrderEvent } from '@/lib/orders';
 import { siteUrl } from '@/lib/payments';
-import { findOrderByPayment } from '@/lib/payments/attempts';
+import { findOrderByPayment, setAttemptStatus } from '@/lib/payments/attempts';
 import { reportUnmatchedPayment, settleCardPayment } from '@/lib/payments/settle';
 import { vivaRetrieveTransaction, vivaTransactionIsOurs } from '@/lib/payments/viva';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
@@ -53,8 +54,18 @@ export async function GET(request: Request) {
       if (order.status === 'cancelled' || order.paymentStatus === 'refunded' || (outcome !== 'paid' && outcome !== 'already_paid' && outcome !== 'paid_after_manual')) return back('review');
       return NextResponse.redirect(`${siteUrl()}/order/${order.number}?t=${order.accessToken}&payment=success`);
     }
-    // Viva sends the buyer to the Success URL for a payment that is still pending as well (status A): not a failure
-    return back(tx.statusId === 'A' ? 'pending' : 'failed');
+    // Viva sends the buyer to the Success URL for a payment that is still pending as well (status A, e.g. IRIS):
+    // mark the attempt processing (from created or an earlier failed try on the same checkout) so «pay again» and the 2-hour sweep leave it alone.
+    if (tx.statusId === 'A') {
+      if (tx.orderCode === orderCode) {
+        const order = await findOrderByPayment('viva', orderCode, tx.merchantTrns);
+        if (order && (await setAttemptStatus('viva', orderCode, 'processing', transactionId, ['created', 'failed']))) {
+          await addOrderEvent(order.id, 'payment', `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${transactionId}).`);
+        }
+      }
+      return back('pending');
+    }
+    return back('failed');
   } catch (err) {
     console.error('[viva] return verification failed', err);
     return back('pending'); // Viva could not be asked right now: the webhook may still settle it
