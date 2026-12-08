@@ -8,6 +8,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { cloneDatabase, removeClone } from './test-db';
 
 // Fake credentials, set BEFORE anything imports the payment modules (viva.ts reads VIVA_ENV at import time).
@@ -626,7 +627,7 @@ async function main() {
   check('the environment is restored', process.env.VIVA_ENV === 'demo' && process.env.VIVA_TEST_BASE_URL === savedEnvO.base);
 
   console.log('P. Production check refuses the test switch on live');
-  const { checkProductionConfig } = await import('../src/lib/startup-check');
+  const { checkProductionConfig, checkProductionWarnings } = await import('../src/lib/startup-check');
   const savedEnvP = { env: process.env.VIVA_ENV, base: process.env.VIVA_TEST_BASE_URL };
   const testSwitchProblems = (problems: string[]) => problems.filter((p) => p.includes('VIVA_TEST_BASE_URL'));
   process.env.VIVA_TEST_BASE_URL = TB;
@@ -827,7 +828,8 @@ async function main() {
   canned.orderQueue.length = 0;
 
   console.log('G. Startup check: Viva environment');
-  const savedG = { env: process.env.VIVA_ENV, base: process.env.VIVA_TEST_BASE_URL, id: process.env.VIVA_CLIENT_ID };
+  const savedG = { env: process.env.VIVA_ENV, base: process.env.VIVA_TEST_BASE_URL, id: process.env.VIVA_CLIENT_ID, site: process.env.SITE_URL };
+  delete process.env.SITE_URL;
   const problemsWith = (name: string) => checkProductionConfig().filter((p) => p.includes(name));
   process.env.VIVA_TEST_BASE_URL = TB;
   for (const env of [undefined, 'Live', 'live']) {
@@ -850,6 +852,8 @@ async function main() {
   else process.env.VIVA_TEST_BASE_URL = savedG.base;
   if (savedG.id === undefined) delete process.env.VIVA_CLIENT_ID;
   else process.env.VIVA_CLIENT_ID = savedG.id;
+  if (savedG.site === undefined) delete process.env.SITE_URL;
+  else process.env.SITE_URL = savedG.site;
 
   console.log('H. Order marked paid by hand, then the gateway payment arrives');
   fromIp('198.51.100.93');
@@ -1130,6 +1134,137 @@ async function main() {
     const bodyBigLen = (await resBigLen.json()) as { error?: string };
     check('K: webhook declaring Content-Length over 64 KB also answers 413 too_large', resBigLen.status === 413 && bodyBigLen.error === 'too_large', { status: resBigLen.status, body: bodyBigLen });
     check('K: oversized webhook bodies make no Viva call', calls.length === callsBeforeBig, calls.slice(callsBeforeBig).map((c) => c.url));
+  }
+
+  console.log('L. Live-readiness guards');
+  {
+    const checkoutEnv = { VIVA_CLIENT_ID: 'test-client', VIVA_CLIENT_SECRET: 'test-secret', VIVA_SOURCE_CODE: '1234' };
+    const merchantEnv = { VIVA_MERCHANT_ID: 'test-merchant', VIVA_API_KEY: 'test-key' };
+    const envNames = [...Object.keys(checkoutEnv), ...Object.keys(merchantEnv), 'VIVA_ENV', 'SITE_URL', 'COMMERCE_ENABLED'];
+    const savedL = envNames.map((name) => [name, process.env[name]] as const);
+    const orderParams = { amountCents: 150, orderNumber: 'OC-TEST-L6', email: 'b@example.com', fullName: 'A B', phone: '+30 691 234-5678' };
+    try {
+      process.env.VIVA_ENV = 'demo';
+      process.env.VIVA_CLIENT_ID = ' test-client\n';
+      process.env.VIVA_CLIENT_SECRET = 'test-secret ';
+      process.env.VIVA_SOURCE_CODE = ' 1234\n';
+      const fresh = await freshViva('trim');
+      calls.length = 0;
+      await fresh.vivaCreateOrder(orderParams);
+      check('L: credentials with stray whitespace are trimmed in the token request', callsOf('token')[0]?.headers.authorization === basic('test-client', 'test-secret'));
+      check("L: the order carries the trimmed sourceCode '1234'", JSON.parse(callsOf('order')[0].body ?? '{}').sourceCode === '1234');
+
+      process.env.VIVA_SOURCE_CODE = '1234 ';
+      check('L: source comparison trims the configured source', viva.vivaTransactionIsOurs({ sourceCode: '1234' }));
+      check('L: source comparison trims the reported source', viva.vivaTransactionIsOurs({ sourceCode: ' 1234\n' }));
+      check('L: source comparison still rejects another source', !viva.vivaTransactionIsOurs({ sourceCode: '9999' }));
+      for (const name of Object.keys(checkoutEnv)) process.env[name] = '   ';
+      check('L: whitespace-only keys do not configure Viva checkout', !viva.vivaConfigured());
+      Object.assign(process.env, checkoutEnv);
+
+      process.env.VIVA_MERCHANT_ID = ' test-merchant\n';
+      process.env.VIVA_API_KEY = 'test-key ';
+      calls.length = 0;
+      await fresh.vivaWebhookVerificationKeyCached();
+      Object.assign(process.env, merchantEnv);
+      await fresh.vivaWebhookVerificationKeyCached();
+      check('L: webhook verification sends trimmed merchant credentials', callsOf('webhook-key')[0]?.headers.authorization === basic('test-merchant', 'test-key'));
+      check('L: whitespace changes do not invalidate the webhook key cache', callsOf('webhook-key').length === 1);
+
+      check('L: phone normalization preserves a leading + and removes formatting', viva.vivaPhone(orderParams.phone) === '+306912345678');
+      check('L: phone normalization handles local mobile numbers', viva.vivaPhone('6912 345 678') === '6912345678');
+      check('L: phone normalization handles landlines', viva.vivaPhone('210-1234567') === '2101234567');
+      check('L: a phone with no digits normalizes to empty, never a lone +', viva.vivaPhone('+--------') === '' && viva.vivaPhone('  ') === '');
+      calls.length = 0;
+      await viva.vivaCreateOrder(orderParams);
+      check('L: create order sends the normalized phone', JSON.parse(callsOf('order')[0].body ?? '{}').customer?.phone === '+306912345678');
+
+      calls.length = 0;
+      canned.orderQueue.push(400);
+      const retried = await viva.vivaCreateOrder(orderParams);
+      check('L: a 400 followed by a successful retry returns the exact order code', retried.orderCode === CODE_BEYOND_SAFE);
+      const orderCalls = callsOf('order');
+      check('L: the 400 fallback makes exactly two order requests', orderCalls.length === 2);
+      const { customer: firstCustomer, ...firstOrder } = JSON.parse(orderCalls[0]?.body ?? '{}');
+      const { customer: retryCustomer, ...retryOrder } = JSON.parse(orderCalls[1]?.body ?? '{}');
+      const minimal = { countryCode: 'GR', requestLang: 'el-GR' };
+      check('L: the first request includes buyer prefill', isDeepStrictEqual(firstCustomer, { email: orderParams.email, fullName: orderParams.fullName, phone: '+306912345678', ...minimal }));
+      check('L: the retry includes only country and language in customer', isDeepStrictEqual(retryCustomer, minimal));
+      check('L: the 400 fallback preserves the amount, merchant reference, source and all other order fields',
+        retryOrder.amount === orderParams.amountCents && retryOrder.merchantTrns === orderParams.orderNumber && retryOrder.sourceCode === checkoutEnv.VIVA_SOURCE_CODE && isDeepStrictEqual(retryOrder, firstOrder));
+
+      calls.length = 0;
+      canned.orderQueue.push(400, 400);
+      const twice = await viva.vivaCreateOrder(orderParams).then(() => 'resolved', (err: Error) => err.message);
+      check('L: a second 400 is reported as a final failure', /Viva create order failed \(400\)/.test(twice), twice);
+      check('L: two 400s result in exactly two order requests', callsOf('order').length === 2);
+
+      calls.length = 0;
+      canned.orderQueue.push(500);
+      const serverError = await viva.vivaCreateOrder(orderParams).then(() => 'resolved', (err: Error) => err.message);
+      check('L: a 500 is reported without a fallback request', /\(500\)/.test(serverError) && callsOf('order').length === 1, serverError);
+
+      const partialProblems = () => checkProductionConfig().filter((problem) => problem.startsWith('Viva card payments are partially configured'));
+      delete process.env.SITE_URL;
+      delete process.env.VIVA_SOURCE_CODE;
+      const missingSource = partialProblems();
+      check('L: a missing checkout key fails startup and names the key', missingSource.length === 1 && missingSource[0].includes('VIVA_SOURCE_CODE'));
+      process.env.VIVA_SOURCE_CODE = '  ';
+      check('L: a blank checkout key also fails startup', partialProblems().length === 1);
+      Object.assign(process.env, checkoutEnv);
+      check('L: complete checkout credentials pass the partial-config check', partialProblems().length === 0);
+      for (const name of Object.keys(checkoutEnv)) delete process.env[name];
+      check('L: no checkout credentials pass the partial-config check', partialProblems().length === 0);
+      process.env.VIVA_SOURCE_CODE = '1234';
+      delete process.env.VIVA_ENV;
+      check('L: a source code alone still requires an explicit Viva environment', problemsWith('VIVA_ENV').length === 1);
+      Object.assign(process.env, checkoutEnv);
+
+      const demoProblems = () => checkProductionConfig().filter((problem) => problem.startsWith('Viva is in demo mode on a public site'));
+      const publicSite = 'https://www.oilcenter.gr';
+      delete process.env.COMMERCE_ENABLED;
+      process.env.SITE_URL = publicSite;
+      process.env.VIVA_ENV = 'demo';
+      check('L: demo mode on a public site with commerce on fails startup', demoProblems().length === 1);
+      process.env.VIVA_ENV = 'live';
+      check('L: live mode passes the public-site demo check', demoProblems().length === 0);
+      process.env.VIVA_ENV = 'demo';
+      for (const localSite of ['http://localhost:3000', 'http://10.1.2.3', 'http://192.168.1.23']) {
+        process.env.SITE_URL = localSite;
+        check(`L: demo mode is allowed on ${localSite}`, demoProblems().length === 0);
+      }
+      process.env.SITE_URL = 'http://10.example.com';
+      check('L: a public DNS name with a private-address prefix still fails the demo and HTTPS checks',
+        demoProblems().length === 1 && checkProductionConfig().some((problem) => problem.includes('is not https://')));
+      process.env.SITE_URL = publicSite;
+      process.env.COMMERCE_ENABLED = 'false';
+      check('L: demo mode on a public site with commerce off passes the demo check', demoProblems().length === 0);
+      delete process.env.COMMERCE_ENABLED;
+      delete process.env.VIVA_CLIENT_ID;
+      check('L: the public-site demo guard defers to the partial-config guard when a key is missing', demoProblems().length === 0 && partialProblems().length === 1);
+      Object.assign(process.env, checkoutEnv);
+
+      const merchantWarnings = () => checkProductionWarnings().filter((warning) => warning.includes('VIVA_MERCHANT_ID'));
+      delete process.env.VIVA_MERCHANT_ID;
+      check('L: checkout with a missing merchant ID logs a startup warning', merchantWarnings().length === 1);
+      process.env.VIVA_MERCHANT_ID = merchantEnv.VIVA_MERCHANT_ID;
+      process.env.VIVA_API_KEY = '  ';
+      check('L: checkout with a blank merchant API key logs a startup warning', merchantWarnings().length === 1);
+      Object.assign(process.env, merchantEnv);
+      check('L: complete merchant credentials suppress the warning', merchantWarnings().length === 0);
+      process.env.COMMERCE_ENABLED = 'false';
+      delete process.env.VIVA_MERCHANT_ID;
+      check('L: commerce off suppresses the warning', merchantWarnings().length === 0);
+      delete process.env.COMMERCE_ENABLED;
+      for (const name of Object.keys(checkoutEnv)) delete process.env[name];
+      check('L: checkout unconfigured suppresses the warning', merchantWarnings().length === 0);
+    } finally {
+      for (const [name, value] of savedL) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      canned.orderQueue.length = 0;
+    }
   }
 
   console.log('8. Closed gates');

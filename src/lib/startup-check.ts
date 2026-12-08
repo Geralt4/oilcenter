@@ -6,8 +6,14 @@
  * Fails the boot when a required setting is missing; never reads secret VALUES, only their shape.
  * Things that are only worth a warning (the boot continues) come from checkProductionWarnings().
  */
+import { isIPv4 } from 'node:net';
 import { commerceEnabled } from '@/lib/commerce-flag';
-import { invalidWebhookIps } from '@/lib/payments/viva';
+import { invalidWebhookIps, vivaConfigured, vivaEnv } from '@/lib/payments/viva';
+
+/** Local development hosts may use HTTP and demo credentials. */
+function isLocalHost(host: string): boolean {
+  return host === 'localhost' || host === '127.0.0.1' || (isIPv4(host) && (host.startsWith('192.168.') || host.startsWith('10.')));
+}
 
 /**
  * Mail goes through Resend (it wins over SMTP, see src/lib/email.ts) but MAIL_FROM is unset or blank, so the sender is
@@ -55,6 +61,9 @@ export function checkProductionWarnings(): string[] {
   if (commerceEnabled() && resendWithoutSender()) {
     warnings.push("MAIL_FROM is not set while mail goes through Resend (RESEND_API_KEY) and commerce is on — mail is sent from Resend's test address, which delivers only to the Resend account's own mailbox, so customers get no order or payment e-mails. Set MAIL_FROM to a sender on a domain verified in Resend (e.g. Oil Center <no-reply@oilcenter.gr>).");
   }
+  if (commerceEnabled() && vivaConfigured() && (!vivaEnv('VIVA_MERCHANT_ID') || !vivaEnv('VIVA_API_KEY'))) {
+    warnings.push("Viva card payments are on but VIVA_MERCHANT_ID / VIVA_API_KEY are missing. Viva's dashboard cannot verify the webhook. Until it is registered, a payment whose buyer closes the tab may need manual reconciliation. Set both in Viva → Settings → API Access.");
+  }
   return warnings;
 }
 
@@ -67,19 +76,19 @@ export function checkProductionConfig(): string[] {
   }
 
   const site = process.env.SITE_URL?.trim();
+  let siteHost = '';
   if (!site) {
     // site-url.ts would fall back to platform-injected variables or localhost; payments, e-mails and the
     // sitemap would then point somewhere else than the browser. Deployment configs name the origin.
     problems.push('SITE_URL is not set — e-mail links, the sitemap, canonical URLs and payment return URLs must not be left to platform guesses.');
   } else {
-    let host = '';
     try {
-      host = new URL(site).hostname;
+      siteHost = new URL(site).hostname;
     } catch {
       problems.push(`SITE_URL "${site}" is not a valid absolute URL (e.g. https://www.oilcenter.gr).`);
     }
     // http is only acceptable on a developer's machine; anything public must terminate TLS.
-    if (host && !/^https:\/\//i.test(site) && host !== 'localhost' && host !== '127.0.0.1' && !host.startsWith('192.168.') && !host.startsWith('10.')) {
+    if (siteHost && !/^https:\/\//i.test(site) && !isLocalHost(siteHost)) {
       problems.push(`SITE_URL "${site}" is not https:// — cookies would not be marked Secure and payment return URLs would be insecure.`);
     }
   }
@@ -91,8 +100,15 @@ export function checkProductionConfig(): string[] {
 
   // Viva. Anything but an explicit demo/live would silently run as demo (src/lib/payments/viva.ts): refuse a typo like "Live".
   const viva = process.env.VIVA_ENV;
-  if (process.env.VIVA_CLIENT_ID && viva !== 'demo' && viva !== 'live') {
+  const checkoutKeys = (['VIVA_CLIENT_ID', 'VIVA_CLIENT_SECRET', 'VIVA_SOURCE_CODE'] as const).filter((key) => vivaEnv(key));
+  if (checkoutKeys.length > 0 && checkoutKeys.length < 3) {
+    problems.push(`Viva card payments are partially configured (set: ${checkoutKeys.join(', ')}). Set all of VIVA_CLIENT_ID, VIVA_CLIENT_SECRET and VIVA_SOURCE_CODE together, or remove all three.`);
+  }
+  if (checkoutKeys.length > 0 && viva !== 'demo' && viva !== 'live') {
     problems.push(`VIVA_ENV is "${viva ?? ''}" — it must be exactly "demo" or "live" when the Viva keys are set (anything else would run as demo).`);
+  }
+  if (commerceEnabled() && checkoutKeys.length === 3 && viva === 'demo' && siteHost && !isLocalHost(siteHost)) {
+    problems.push(`Viva is in demo mode on a public site (SITE_URL ${site}) with commerce on. Published test cards could mark orders paid without taking any money. Set live credentials and VIVA_ENV=live, run demo on a local machine (VIVA.md §6), or set COMMERCE_ENABLED=false.`);
   }
   // VIVA_TEST_BASE_URL exists only so tests can point the payment code at a fake server. src/lib/payments/viva.ts ignores it
   // when VIVA_ENV=live; it is refused outright anywhere but an explicit demo setup, so a typo cannot let it through.
