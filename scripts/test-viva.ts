@@ -919,6 +919,89 @@ async function main() {
   check('I3: a malformed t redirects to the shop home', locGarbage === `${siteUrl()}/`, locGarbage);
   check('I3: ... and makes no Viva call', calls.length === callsBeforeI3, calls.map((c) => c.url));
 
+  console.log('I4. Pending payment (status A) marks the attempt processing on return and webhook');
+  {
+    const { hasProcessingPayment } = await import('../src/lib/payments/attempts');
+    const { releaseAbandonedCardOrders } = await import('../src/lib/orders');
+    const { retryCardPayment } = await import('../src/app/(store)/checkout/actions');
+    const pendingEvents = async (id: number) => (await eventsOf(id)).filter((e) => e.message.includes('σε επεξεργασία'));
+
+    // Return route with statusId 'A' and matching orderCode
+    fromIp('198.51.100.110');
+    const RP1 = '9515982136489101';
+    const TX_P1 = '3fa85f64-5717-4562-b3fc-2c963f66a101';
+    const oP1 = await addOrder('OC-TEST-VIVA-P1', RP1, 1999);
+    await newAttempt(oP1.id, RP1);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP1, merchantTrns: 'OC-TEST-VIVA-P1' });
+    const locP1 = (await ret(`t=${TX_P1}&s=${RP1}`)).headers.get('location') ?? '';
+    const evP1 = await pendingEvents(oP1.id);
+    check("I4: return with status 'A' + matching orderCode redirects to ?payment=pending", locP1 === `${siteUrl()}/order-status?payment=pending`, locP1);
+    check("I4: ... marks the attempt 'processing' with the transaction id", (await attemptOf(RP1))?.status === 'processing' && (await attemptOf(RP1))?.transactionId === TX_P1, await attemptOf(RP1));
+    check('I4: ... and adds one order event naming Viva and the transaction', evP1.length === 1 && evP1[0].message === `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${TX_P1}).`, evP1);
+    const locP1Again = (await ret(`t=${TX_P1}&s=${RP1}`)).headers.get('location') ?? '';
+    check('I4: a second identical return still redirects to ?payment=pending and adds no second event', locP1Again === `${siteUrl()}/order-status?payment=pending` && (await pendingEvents(oP1.id)).length === 1, (await pendingEvents(oP1.id)).length);
+
+    // Return route with statusId 'A' and a DIFFERENT orderCode
+    fromIp('198.51.100.111');
+    const RP2 = '9515982136489102';
+    const RP2_OTHER = '9515982136489199';
+    const TX_P2 = '3fa85f64-5717-4562-b3fc-2c963f66a102';
+    const oP2 = await addOrder('OC-TEST-VIVA-P2', RP2, 1999);
+    await newAttempt(oP2.id, RP2);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP2_OTHER, merchantTrns: 'OC-TEST-VIVA-P2' });
+    const locP2 = (await ret(`t=${TX_P2}&s=${RP2}`)).headers.get('location') ?? '';
+    check("I4: return with 'A' + a different orderCode still redirects to ?payment=pending without changing the attempt or adding an event", locP2 === `${siteUrl()}/order-status?payment=pending` && (await attemptOf(RP2))?.status === 'created' && (await pendingEvents(oP2.id)).length === 0, { locP2, attempt: await attemptOf(RP2), events: await pendingEvents(oP2.id) });
+
+    // Webhook 1796 with read-back 'A'
+    fromIp('198.51.100.112');
+    const RP3 = '9515982136489103';
+    const TX_P3 = '3fa85f64-5717-4562-b3fc-2c963f66a103';
+    const oP3 = await addOrder('OC-TEST-VIVA-P3', RP3, 1999);
+    await newAttempt(oP3.id, RP3);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP3, merchantTrns: 'OC-TEST-VIVA-P3' });
+    const hookP3 = await hook(1796, TX_P3, RP3);
+    const evP3 = await pendingEvents(oP3.id);
+    check("I4: webhook 1796 with read-back 'A' answers 200 and marks the attempt 'processing' with one event", hookP3.status === 200 && (await attemptOf(RP3))?.status === 'processing' && evP3.length === 1 && evP3[0].message === `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${TX_P3}).`, { status: hookP3.status, attempt: await attemptOf(RP3), evP3 });
+    const hookP3Again = await hook(1796, TX_P3, RP3);
+    check('I4: repeating the pending webhook adds no duplicate event', hookP3Again.status === 200 && (await pendingEvents(oP3.id)).length === 1, (await pendingEvents(oP3.id)).length);
+
+    // While 'processing': hasProcessingPayment is true, retryCardPayment refuses, and the 2-hour sweep skips it.
+    check('I4: hasProcessingPayment is true for the processing order', await hasProcessingPayment(oP3.id));
+    const retryRefused = await retryCardPayment(oP3.number, oP3.accessToken);
+    check('I4: retryCardPayment refuses while a payment is processing', retryRefused.ok === false && retryRefused.message.includes('σε επεξεργασία'), retryRefused);
+    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    await db.update(orders).set({ createdAt: threeHoursAgo }).where(eq(orders.id, oP3.id));
+    await db.update(paymentAttempts).set({ createdAt: threeHoursAgo }).where(eq(paymentAttempts.orderId, oP3.id));
+    await releaseAbandonedCardOrders();
+    check('I4: the abandoned-order sweep does not cancel an order with a processing attempt', (await orderRow(oP3.id)).status === 'pending', (await orderRow(oP3.id)).status);
+
+    // A later 1796 with 'F' settles the processing order normally.
+    canned.txBody = txJson({ status: 'F', amount: 19.99, orderCode: RP3, merchantTrns: 'OC-TEST-VIVA-P3' });
+    const hookP3Paid = await hook(1796, TX_P3, RP3);
+    const rowP3Paid = await orderRow(oP3.id);
+    check("I4: a later 1796 with 'F' settles the processing order as paid", hookP3Paid.status === 200 && rowP3Paid.paymentStatus === 'paid' && rowP3Paid.status === 'confirmed' && (await attemptOf(RP3))?.status === 'paid', { status: hookP3Paid.status, rowP3Paid, attempt: await attemptOf(RP3) });
+
+    // A paid attempt is never moved back to 'processing' by a later 'A' (neither return nor webhook).
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP3, merchantTrns: 'OC-TEST-VIVA-P3' });
+    await ret(`t=${TX_P3}&s=${RP3}`);
+    await hook(1796, TX_P3, RP3);
+    check("I4: a paid attempt is not moved back to 'processing' by a later 'A'", (await attemptOf(RP3))?.status === 'paid' && (await pendingEvents(oP3.id)).length === 1, { attempt: await attemptOf(RP3), events: await pendingEvents(oP3.id) });
+
+    // A failed attempt is never moved back to 'processing' by a later 'A' (neither return nor webhook).
+    fromIp('198.51.100.113');
+    const RP4 = '9515982136489104';
+    const TX_P4 = '3fa85f64-5717-4562-b3fc-2c963f66a104';
+    const oP4 = await addOrder('OC-TEST-VIVA-P4', RP4, 1999);
+    await newAttempt(oP4.id, RP4);
+    canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP4, merchantTrns: 'OC-TEST-VIVA-P4' });
+    await hook(1798, TX_P4, RP4);
+    check("I4: (setup) 1798 marks the attempt 'failed'", (await attemptOf(RP4))?.status === 'failed', await attemptOf(RP4));
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP4, merchantTrns: 'OC-TEST-VIVA-P4' });
+    await ret(`t=${TX_P4}&s=${RP4}`);
+    await hook(1796, TX_P4, RP4);
+    check("I4: a failed attempt is not moved to 'processing' by a later 'A' (return or webhook)", (await attemptOf(RP4))?.status === 'failed' && (await pendingEvents(oP4.id)).length === 0, { attempt: await attemptOf(RP4), events: await pendingEvents(oP4.id) });
+  }
+
   console.log('J. Mails after a paid settlement');
   fromIp('198.51.100.97');
   process.env.ORDERS_NOTIFY_EMAIL = 'shop@example.com';
