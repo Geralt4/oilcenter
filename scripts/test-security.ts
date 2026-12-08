@@ -1207,12 +1207,14 @@ async function main() {
 
   console.log('Order look-up (/order-status)');
   {
+    const { orderEvents } = await import('../src/lib/db/schema');
     const { lookupOrder } = await import('../src/app/(store)/order-status/actions');
     const saved = {
       commerce: process.env.COMMERCE_ENABLED,
       data: process.env.DATA_DIR,
       resend: process.env.RESEND_API_KEY,
       smtp: process.env.SMTP_HOST,
+      smtpPort: process.env.SMTP_PORT,
       site: process.env.SITE_URL,
     };
     const outboxDir = path.join(dir, 'lookup-mail', 'outbox');
@@ -1238,13 +1240,16 @@ async function main() {
       delete process.env.SMTP_HOST;
 
       const secretToken = 'secret-lookup-token-xyz-99100';
-      await db.insert(orders).values({
-        number: 'OC-99100', email: 'lookup.buyer@example.gr', phone: '6900000000', firstName: 'Νίκος', lastName: 'Πελάτης',
-        street: 'Οδός 1', city: 'Θεσσαλονίκη', postalCode: '54624', docType: 'receipt',
-        shippingMethod: 'courier', paymentMethod: 'card', paymentStatus: 'pending', status: 'pending',
-        subtotalCents: 1000, shippingCents: 390, codFeeCents: 0, discountCents: 0, totalCents: 1390, totalWeightGrams: 1000,
-        accessToken: secretToken, isTest: false,
-      });
+      const [lookupOrderRow] = await db
+        .insert(orders)
+        .values({
+          number: 'OC-99100', email: 'lookup.buyer@example.gr', phone: '6900000000', firstName: 'Νίκος', lastName: 'Πελάτης',
+          street: 'Οδός 1', city: 'Θεσσαλονίκη', postalCode: '54624', docType: 'receipt',
+          shippingMethod: 'courier', paymentMethod: 'card', paymentStatus: 'pending', status: 'pending',
+          subtotalCents: 1000, shippingCents: 390, codFeeCents: 0, discountCents: 0, totalCents: 1390, totalWeightGrams: 1000,
+          accessToken: secretToken, isTest: false,
+        })
+        .returning({ id: orders.id });
 
       // Catalogue-mode guard still holds while COMMERCE_ENABLED=false.
       process.env.COMMERCE_ENABLED = 'false';
@@ -1268,8 +1273,17 @@ async function main() {
           mailText.includes(`https://www.oilcenter.gr/order/OC-99100?t=${secretToken}`),
         sentFiles,
       );
+      const matchEvents = await db.select().from(orderEvents).where(eq(orderEvents.orderId, lookupOrderRow.id));
+      check(
+        '…and one email event is recorded on the order timeline',
+        matchEvents.length === 1 &&
+          matchEvents[0].type === 'email' &&
+          matchEvents[0].message === 'Στάλθηκε ο σύνδεσμος της παραγγελίας στο lookup.buyer@example.gr (αναζήτηση από τη σελίδα «Η παραγγελία μου»).',
+        matchEvents,
+      );
 
-      // Non-matching look-ups (wrong order number, wrong e-mail, unknown pair): identical redirect, zero mails.
+      // Non-matching look-ups (wrong order number, wrong e-mail, unknown pair): identical redirect, zero mails, zero events.
+      const eventsBeforeMiss = (await db.select().from(orderEvents)).length;
       const wrongNumber = await runLookup('198.51.100.11', 'OC-99999', 'lookup.buyer@example.gr');
       const wrongEmail = await runLookup('198.51.100.12', 'OC-99100', 'stranger@example.gr');
       const unknownBoth = await runLookup('198.51.100.13', 'OC-88888', 'nobody@example.gr');
@@ -1277,6 +1291,39 @@ async function main() {
       check('…and non-matching look-ups queue no mail', afterTasks.length === 0, afterTasks.length);
       await flushAfter();
       check('…still only the single earlier mail in the outbox', (await listMail()).length === 1, await listMail());
+      check('…and non-matching look-ups add no event to any order', (await db.select().from(orderEvents)).length === eventsBeforeMiss);
+
+      // Failed mail send: sendMail returns false → failure event is recorded on the order timeline.
+      const [failOrderRow] = await db
+        .insert(orders)
+        .values({
+          number: 'OC-99102', email: 'failmail.buyer@example.gr', phone: '6900000000', firstName: 'Κώστας', lastName: 'Δοκιμή',
+          street: 'Οδός 3', city: 'Θεσσαλονίκη', postalCode: '54624', docType: 'receipt',
+          shippingMethod: 'courier', paymentMethod: 'card', paymentStatus: 'pending', status: 'pending',
+          subtotalCents: 1000, shippingCents: 390, codFeeCents: 0, discountCents: 0, totalCents: 1390, totalWeightGrams: 1000,
+          accessToken: 'secret-lookup-token-fail-99102', isTest: false,
+        })
+        .returning({ id: orders.id });
+      process.env.SMTP_HOST = '127.0.0.1';
+      process.env.SMTP_PORT = '1'; // nothing listens there: connection refused immediately so sendMail returns false
+      const realError = console.error;
+      console.error = () => undefined;
+      try {
+        await runLookup('198.51.100.30', 'OC-99102', 'failmail.buyer@example.gr');
+        await flushAfter();
+      } finally {
+        console.error = realError;
+        delete process.env.SMTP_HOST;
+        delete process.env.SMTP_PORT;
+      }
+      const failEvents = await db.select().from(orderEvents).where(eq(orderEvents.orderId, failOrderRow.id));
+      check(
+        'when sendMail fails, a failure email event is recorded on the order timeline',
+        failEvents.length === 1 &&
+          failEvents[0].type === 'email' &&
+          failEvents[0].message === 'ΑΠΟΤΥΧΙΑ αποστολής του συνδέσμου της παραγγελίας στο failmail.buyer@example.gr.',
+        failEvents,
+      );
 
       // Per-e-mail limit (3 per hour) kicks in across different IPs, keyed on the normalised e-mail.
       await db.insert(orders).values({
@@ -1320,6 +1367,7 @@ async function main() {
         ['DATA_DIR', saved.data],
         ['RESEND_API_KEY', saved.resend],
         ['SMTP_HOST', saved.smtp],
+        ['SMTP_PORT', saved.smtpPort],
         ['SITE_URL', saved.site],
       ] as const) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;

@@ -7,6 +7,7 @@ import { accountsAvailable } from '@/lib/catalogue-mode';
 import { db } from '@/lib/db';
 import { orders } from '@/lib/db/schema';
 import { orderLinkMail, sendMail } from '@/lib/email';
+import { addOrderEvent } from '@/lib/orders';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
 import { getSettings } from '@/lib/settings.server';
 
@@ -34,7 +35,7 @@ export async function lookupOrder(formData: FormData): Promise<never> {
   const [order] =
     number && email
       ? await db
-          .select({ number: orders.number, accessToken: orders.accessToken, email: orders.email, firstName: orders.firstName })
+          .select({ id: orders.id, number: orders.number, accessToken: orders.accessToken, email: orders.email, firstName: orders.firstName })
           .from(orders)
           .where(and(eq(orders.number, number), eq(orders.email, email)))
       : [];
@@ -42,8 +43,20 @@ export async function lookupOrder(formData: FormData): Promise<never> {
   if (order) {
     // Sent after the redirect so mail-server latency cannot make a matching look-up slower than a miss.
     after(async () => {
-      const settings = await getSettings();
-      await sendMail(orderLinkMail(order, settings));
+      try {
+        const settings = await getSettings();
+        const sent = await sendMail(orderLinkMail(order, settings));
+        await addOrderEvent(
+          order.id,
+          'email',
+          sent
+            ? `Στάλθηκε ο σύνδεσμος της παραγγελίας στο ${order.email} (αναζήτηση από τη σελίδα «Η παραγγελία μου»).`
+            : `ΑΠΟΤΥΧΙΑ αποστολής του συνδέσμου της παραγγελίας στο ${order.email}.`,
+        );
+      } catch (err) {
+        // Never include order.email or order.accessToken in logs.
+        console.error(`[order-status] link mail task failed for order ${order.number}`, err instanceof Error ? err.message : 'unknown error');
+      }
     });
   }
 
