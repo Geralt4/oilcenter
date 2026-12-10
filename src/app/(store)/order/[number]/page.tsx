@@ -7,6 +7,7 @@ import { AvailabilityTag } from '@/components/store/availability';
 import { ClearCart, ClearCheckoutDraft } from '@/components/store/clear-cart';
 import { RetryPayment } from '@/components/store/retry-payment';
 import { VivaLogo } from '@/components/store/viva-logo';
+import { WithdrawalForm } from '@/components/store/withdrawal-form';
 import { buttonClass } from '@/components/ui/button';
 import { getCustomer } from '@/lib/auth/session';
 import { commerceEnabled } from '@/lib/commerce-flag';
@@ -21,6 +22,8 @@ import { fullAddress, mapsDirectionsUrl } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
 import { cn, formatDate, formatDateTime, formatPrice, telHref } from '@/lib/utils';
 import { bankTransferExpiryNotice } from '@/lib/order-ageing';
+import { WITHDRAW_LINK_LABEL, WITHDRAWAL_WINDOW_DAYS } from '@/lib/withdrawal-labels';
+import { withdrawalsOfOrders } from '@/lib/withdrawals';
 
 // the address carries the secret access token: nothing this page links to or loads may receive it as a Referer (next.config.ts sends the same header)
 export const metadata: Metadata = { title: 'Η παραγγελία σας', robots: { index: false, follow: false }, referrer: 'no-referrer' };
@@ -34,8 +37,10 @@ export default async function OrderPage({ params, searchParams }: Props) {
   const [order, settings, customer] = await Promise.all([getOrderByNumber(number.toUpperCase()), getSettings(), getCustomer()]);
 
   // Knowing an order number is not enough: either hold its secret link or be its logged-in owner.
-  const allowed = order && ((token.length > 10 && safeEqual(token, order.accessToken)) || (customer && order.customerId === customer.id));
+  const byToken = Boolean(order && token.length > 10 && safeEqual(token, order.accessToken));
+  const allowed = order && (byToken || (customer && order.customerId === customer.id));
   if (!order || !allowed) notFound();
+  const declarations = await withdrawalsOfOrders([order.id]);
 
   const { shop, payments } = settings;
   const pickup = order.shippingMethod === 'pickup';
@@ -61,8 +66,10 @@ export default async function OrderPage({ params, searchParams }: Props) {
   // only a payment that is still open asks for a card: a REFUNDED order must not offer to be paid again
   const unpaidCard = order.paymentMethod === 'card' && (order.paymentStatus === 'pending' || order.paymentStatus === 'failed') && order.status !== 'cancelled';
   // a flagged unpaid order may already have been charged (wrong amount / currency): it waits for the owner, never for a new payment
-  const paymentUnderReview = unpaidCard && order.paymentFlag !== null;
-  const awaitingCard = unpaidCard && !paymentUnderReview && !paymentProcessing;
+  const paymentUnderReview = unpaidCard && order.paymentFlag !== null && !order.withdrawalHold;
+  // the buyer withdrew before paying: no «pay again» anywhere (retryCardPayment refuses it too), the shop gets in touch
+  const heldForWithdrawal = order.withdrawalHold;
+  const awaitingCard = unpaidCard && !paymentUnderReview && !paymentProcessing && !heldForWithdrawal;
 
   // The cart is emptied here, not in the checkout form: only when the order is shown as placed or paid, or paid and still settling.
   const clearCart = (justPlaced && !unpaidCard) || (paymentProcessing && unpaidCard);
@@ -115,6 +122,15 @@ export default async function OrderPage({ params, searchParams }: Props) {
         <div role="status" className="mb-8 rounded-3xl border border-amber-200 bg-amber-50 p-6">
           <h2 className="flex items-center gap-2 font-bold text-amber-950"><CircleAlert className="h-5 w-5" />Η πληρωμή σας ελέγχεται</h2>
           <p className="mt-1.5 text-sm text-amber-900">Λάβαμε μια πληρωμή για την παραγγελία που χρειάζεται έλεγχο από το κατάστημα. Μην πληρώσετε ξανά· θα επικοινωνήσουμε μαζί σας.</p>
+          <div className="mt-4">
+            <a href={telHref(shop.phone)} className={buttonClass({ variant: 'outline', className: 'tabular' })}><Phone className="h-4 w-4" />{shop.phone}</a>
+          </div>
+        </div>
+      )}
+      {heldForWithdrawal && (
+        <div role="status" className="mb-8 rounded-3xl border border-amber-200 bg-amber-50 p-6">
+          <h2 className="flex items-center gap-2 font-bold text-amber-950"><CircleAlert className="h-5 w-5" />Λάβαμε τη δήλωση υπαναχώρησής σας</h2>
+          <p className="mt-1.5 text-sm text-amber-900">Η παραγγελία δεν προχωρά μέχρι να τη χειριστούμε{unpaidCard ? ' και δεν χρειάζεται να πληρώσετε' : ''}. Θα επικοινωνήσουμε μαζί σας για τα επόμενα βήματα.</p>
           <div className="mt-4">
             <a href={telHref(shop.phone)} className={buttonClass({ variant: 'outline', className: 'tabular' })}><Phone className="h-4 w-4" />{shop.phone}</a>
           </div>
@@ -233,6 +249,35 @@ export default async function OrderPage({ params, searchParams }: Props) {
           </a>
         </div>
       </div>
+
+      {/* The withdrawal function (lib/withdrawals.ts): on every order that is not cancelled, also after it is completed.
+          The secret link goes along only when the page was opened with it (then it is already in the address bar). */}
+      {(order.status !== 'cancelled' || declarations.length > 0) && (
+        <section id="withdrawal" className="mt-8 rounded-3xl border border-line bg-white p-5 shadow-tile sm:p-7">
+          <h3 className="text-lg font-bold text-ink-950">{WITHDRAW_LINK_LABEL}</h3>
+          {declarations.length > 0 && (
+            <ul className="mt-3 space-y-1 text-sm text-ink-800">
+              {declarations.map((w) => (
+                <li key={w.id}>Δήλωση <strong className="tabular">{w.reference}</strong>, {formatDateTime(w.submittedAt)}{w.resolvedAt ? ' · έχει διεκπεραιωθεί' : ' · σε εξέλιξη'}</li>
+              ))}
+            </ul>
+          )}
+          {order.status !== 'cancelled' && (
+            <>
+              <p className="mt-2 mb-4 text-sm text-ink-600">Μπορείτε να υπαναχωρήσετε από την αγορά μέσα σε {WITHDRAWAL_WINDOW_DAYS} ημέρες από την παραλαβή, χωρίς να αναφέρετε λόγο. Οι προϋποθέσεις στη σελίδα <Link href="/returns" className="font-semibold underline">Επιστροφές & υπαναχώρηση</Link>.</p>
+              <WithdrawalForm
+                source="order_page"
+                token={byToken ? token : null}
+                initial={{ fullName: `${order.firstName} ${order.lastName}`.trim(), email: order.email, orderNumber: order.number }}
+                lockOrderNumber
+                collapsed
+                shopPhone={shop.phone}
+                shopEmail={shop.email}
+              />
+            </>
+          )}
+        </section>
+      )}
     </div>
   );
 }

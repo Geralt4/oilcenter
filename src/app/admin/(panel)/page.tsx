@@ -18,6 +18,8 @@ import { countGivenUpMails, GIVEN_UP_WINDOW_DAYS } from '@/lib/payments/mail-del
 import { describePatchProblems, readPatchProblems } from '@/lib/patch-problems';
 import { getSettings } from '@/lib/settings.server';
 import { cn, formatDateTime, formatPrice } from '@/lib/utils';
+import { failingWithdrawalMailCount } from '@/lib/withdrawal-mail';
+import { openWithdrawalCount } from '@/lib/withdrawals';
 import { PAYMENT_LABELS } from '@/lib/pricing';
 import { backupStatus } from '@/lib/backup';
 import { lastOffsiteSuccess, offsiteConfigured, offsiteIsFresh, offsiteStatus } from '@/lib/backup-offsite';
@@ -81,6 +83,9 @@ export default async function AdminDashboard() {
   const offsiteFresh = offsiteIsFresh(offsiteLast);
   // payment mails (customer confirmation, shop notice or alert) the site tried for about a day and then gave up on
   const givenUpMails = await countGivenUpMails();
+  // withdrawal declarations waiting for the owner, and their mails that did not go out (shown from the FIRST failure: the receipt is owed at once)
+  const [openWithdrawals, failingWithdrawalMails] = await Promise.all([openWithdrawalCount(), failingWithdrawalMailCount()]);
+  const curtain = Boolean(process.env.SITE_PASSWORD?.trim());
   // data patches that failed at the last start (the boot goes on), and the ones that wait for them
   const patchLine = describePatchProblems(await readPatchProblems());
   // the two e-mail lines are worked out together, so they cannot disagree (lib/startup-check.ts)
@@ -103,6 +108,9 @@ export default async function AdminDashboard() {
     // with Resend and no MAIL_FROM the sender is Resend's test address: fine for the shop's own notices, not for customers (lib/startup-check.ts warns at boot too)
     { forOrders: true, done: !resendWithoutSender(), label: 'Διεύθυνση αποστολέα e-mail', detail: resendWithoutSender() ? 'Λείπει (MAIL_FROM): τα e-mail φεύγουν από τη δοκιμαστική διεύθυνση της Resend και φτάνουν μόνο στο γραμματοκιβώτιο του λογαριασμού Resend — οι πελάτες δεν θα λάβουν επιβεβαίωση παραγγελίας ή πληρωμής. Ρυθμίζεται από τον προγραμματιστή (.env).' : resendConfigured() ? 'Ρυθμισμένο.' : 'Δεν χρειάζεται: τα e-mail δεν στέλνονται μέσω Resend.', href: null },
     { forOrders: true, done: givenUpMails === 0, label: 'E-mail πληρωμών που δεν στάλθηκαν', detail: givenUpMails ? `${givenUpMails} e-mail για πληρωμές (επιβεβαίωση προς πελάτη ή ειδοποίηση προς το κατάστημα) δεν στάλθηκαν ούτε μετά από δοκιμές επί περίπου ένα εικοσιτετράωρο, τις τελευταίες ${GIVEN_UP_WINDOW_DAYS} ημέρες. Αφού διορθωθεί η αποστολή e-mail, ανοίξτε κάθε παραγγελία της λίστας και πατήστε «Επαναποστολή e-mail».` : 'Κανένα e-mail πληρωμής δεν έμεινε απέσταλτο.', href: givenUpMails ? '/admin/orders?mail=failed' : null },
+    { forOrders: true, done: failingWithdrawalMails === 0, label: 'E-mail υπαναχωρήσεων', detail: failingWithdrawalMails ? `${failingWithdrawalMails} e-mail για δηλώσεις υπαναχώρησης (απόδειξη προς τον πελάτη ή ειδοποίηση) δεν στάλθηκαν. Η απόδειξη οφείλεται αμέσως: διορθώστε την αποστολή e-mail και πατήστε «Αποστολή ξανά» στη δήλωση.` : 'Όλα τα e-mail υπαναχωρήσεων στάλθηκαν.', href: failingWithdrawalMails ? '/admin/withdrawals' : null },
+    // the curtain locks /withdraw too: buyers could not withdraw online while it is up
+    { forOrders: true, done: !curtain, label: 'Κωδικός πρόσβασης του site (SITE_PASSWORD)', detail: curtain ? (commerceEnabled() ? 'Το site είναι κλειδωμένο με κωδικό ενώ οι παραγγελίες είναι ενεργές από τον διακομιστή: οι πελάτες δεν μπορούν να ανοίξουν ούτε τη σελίδα υπαναχώρησης. Αφαιρέστε τον πριν ανοίξετε τις παραγγελίες (Railway).' : 'Το site είναι κλειδωμένο με κωδικό. Αφαιρέστε τον πριν ανοίξετε τις παραγγελίες (Railway).') : 'Το site δεν είναι κλειδωμένο.', href: null },
     { forOrders: true, done: cardProvider() !== null, label: 'Πληρωμές με κάρτα', detail: cardProvider() ? `Ενεργός πάροχος: ${cardProvider()}.` : 'Δεν έχει συνδεθεί πάροχος (Viva ή Stripe): η επιλογή «κάρτα» δεν εμφανίζεται στο ταμείο. Ρυθμίζεται από τον προγραμματιστή (.env).', href: null },
     { forOrders: true, done: ordersOpen(storefront), label: 'Άνοιγμα online παραγγελιών', detail: !commerceEnabled() ? 'Κλειστές από τον διακομιστή (COMMERCE_ENABLED=false): το site λειτουργεί μόνο ως ιστοσελίδα-κατάλογος, ό,τι κι αν δείχνει η επιλογή στις Ρυθμίσεις. Ρυθμίζεται από τον προγραμματιστή (.env).' : storefront.ordersEnabled ? 'Οι επισκέπτες μπορούν να παραγγείλουν.' : 'Κλειστές: το site λειτουργεί ως ιστοσελίδα-κατάλογος — προϊόντα, τιμές και επικοινωνία, χωρίς καλάθι, ταμείο και λογαριασμούς. Εσείς, όσο είστε συνδεδεμένος, βλέπετε ολόκληρο το κατάστημα και μπορείτε να κάνετε δοκιμαστικές παραγγελίες. Ανοίξτε τες όταν είναι όλα έτοιμα.', href: '/admin/settings#storefront' },
     { done: !storefront.demoMode, label: 'Απενεργοποίηση δοκιμαστικής λειτουργίας', detail: storefront.demoMode ? 'Όσο είναι ενεργή, το site μένει κρυφό από το Google και οι παραγγελίες σημειώνονται ως δοκιμαστικές. Κλείστε την όταν το site είναι έτοιμο να το δει ο κόσμος — γίνεται και με τις online παραγγελίες ακόμη κλειστές.' : 'Το site είναι δημόσιο και ορατό στο Google.', href: '/admin/settings#storefront' },
@@ -135,6 +143,16 @@ export default async function AdminDashboard() {
         ))}
       </div>
       <p className="mt-2 text-xs text-ink-500">Στα ποσά δεν περιλαμβάνονται δοκιμαστικές και ακυρωμένες παραγγελίες.</p>
+
+      {(openWithdrawals > 0 || failingWithdrawalMails > 0) && (
+        <Card title="Δηλώσεις υπαναχώρησης" className="mt-6 border-amber-300">
+          <p className="text-sm text-ink-800">
+            {openWithdrawals > 0 && <>{openWithdrawals === 1 ? 'Μία δήλωση περιμένει' : `${openWithdrawals} δηλώσεις περιμένουν`} να τη χειριστείτε: επιστρέψτε τα χρήματα μέσα σε 14 ημέρες από τη δήλωση και σημειώστε τι έγινε. </>}
+            {failingWithdrawalMails > 0 && <strong className="text-red-700">{failingWithdrawalMails === 1 ? 'Ένα e-mail υπαναχώρησης δεν στάλθηκε.' : `${failingWithdrawalMails} e-mail υπαναχωρήσεων δεν στάλθηκαν.`}</strong>}
+          </p>
+          <Link href="/admin/withdrawals" className={buttonClass({ variant: 'dark', size: 'sm', className: 'mt-3' })}>Άνοιγμα υπαναχωρήσεων</Link>
+        </Card>
+      )}
 
       {(flaggedOrders.length > 0 || unmatched.length > 0) && (
         <Card title="Πληρωμές που θέλουν έλεγχο" description="Εδώ φαίνεται κάθε πληρωμή που δεν συμφωνεί με την παραγγελία της. Όταν τη χειριστείτε, πατήστε «Το χειρίστηκα»." className="mt-6 border-red-200">

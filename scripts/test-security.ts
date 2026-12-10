@@ -234,13 +234,32 @@ async function main() {
   check('…but http on the developer machine is fine', local.length === 0, local);
   const weird = cfg('x'.repeat(48), 'https://www.oilcenter.gr', 'maybe');
   check('a nonsense COMMERCE_ENABLED is reported', weird.some((p) => p.includes('COMMERCE_ENABLED')), weird);
+  const mailEnv = ['RESEND_API_KEY', 'MAIL_FROM', 'SMTP_HOST', 'COMMERCE_ENABLED', 'SITE_PASSWORD'] as const;
+  const savedMail = Object.fromEntries(mailEnv.map((n) => [n, process.env[n]]));
+  const withMail = (env: Partial<Record<(typeof mailEnv)[number], string>>) => {
+    for (const n of mailEnv) delete process.env[n];
+    for (const [n, v] of Object.entries(env)) process.env[n] = v;
+  };
+  withMail({ RESEND_API_KEY: 're_test', MAIL_FROM: 'Oil Center <no-reply@oilcenter.gr>' });
   const good = cfg('x'.repeat(48), 'https://www.oilcenter.gr', 'false');
   check('a complete production configuration passes', good.length === 0, good);
 
+  // A public site must send mail: the withdrawal receipt is owed at once, whatever COMMERCE_ENABLED says
+  const mailProblems = (env: Partial<Record<(typeof mailEnv)[number], string>>, site = 'https://www.oilcenter.gr') => {
+    withMail(env);
+    return cfg('x'.repeat(48), site, 'false').filter((p) => /mail service|MAIL_FROM/.test(p));
+  };
+  const noMail = mailProblems({});
+  check('public site without Resend or SMTP → boot-stopping problem, also with commerce off', noMail.length === 1 && noMail[0].includes('RESEND_API_KEY or SMTP_HOST'), noMail);
+  check('…a blank SMTP_HOST counts as unset', mailProblems({ SMTP_HOST: '  ' }).length === 1);
+  check('…SMTP alone is enough', mailProblems({ SMTP_HOST: 'smtp.example.gr' }).length === 0);
+  const resendNoFrom = mailProblems({ RESEND_API_KEY: 're_test', MAIL_FROM: '  ' });
+  check('public site with Resend and a blank MAIL_FROM → boot-stopping problem naming MAIL_FROM', resendNoFrom.length === 1 && resendNoFrom[0].includes('MAIL_FROM'), resendNoFrom);
+  check('…SMTP next to it does not help (Resend wins in email.ts)', mailProblems({ RESEND_API_KEY: 're_test', SMTP_HOST: 'smtp.example.gr' }).length === 1);
+  check('the developer machine may use the file fallback', mailProblems({}, 'http://localhost:3000').length === 0);
+
   // Non-fatal warning: Resend without MAIL_FROM while commerce is on
   const { checkProductionWarnings } = await import('../src/lib/startup-check');
-  const mailEnv = ['RESEND_API_KEY', 'MAIL_FROM', 'SMTP_HOST', 'COMMERCE_ENABLED'] as const;
-  const savedMail = Object.fromEntries(mailEnv.map((n) => [n, process.env[n]]));
   const warnWith = (env: Partial<Record<(typeof mailEnv)[number], string>>): string[] => {
     for (const n of mailEnv) delete process.env[n];
     for (const [n, v] of Object.entries(env)) process.env[n] = v;
@@ -260,12 +279,15 @@ async function main() {
   check('no warning when mail goes through SMTP', smtpOnly.length === 0, smtpOnly);
   const fileFallback = warnWith({});
   check('no warning with the file fallback (no Resend, no SMTP)', fileFallback.length === 0, fileFallback);
-  const fatalToo = (() => {
-    for (const n of mailEnv) delete process.env[n];
-    process.env.RESEND_API_KEY = 're_test';
-    return cfg('x'.repeat(48), 'https://www.oilcenter.gr', undefined);
+  const fatalLocal = (() => {
+    withMail({ RESEND_API_KEY: 're_test' });
+    return cfg('x'.repeat(48), 'http://localhost:3000', undefined);
   })();
-  check('the warning is not a boot-stopping problem', fatalToo.length === 0, fatalToo);
+  check('on the developer machine the warning is not a boot-stopping problem', fatalLocal.length === 0, fatalLocal);
+  const curtain = warnWith({ RESEND_API_KEY: 're_test', MAIL_FROM: 'Oil Center <no-reply@oilcenter.gr>', SITE_PASSWORD: 'preview' });
+  check('SITE_PASSWORD while commerce is on → a warning (the curtain hides /withdraw)', curtain.length === 1 && curtain[0].includes('SITE_PASSWORD'), curtain);
+  const curtainCatalogue = warnWith({ RESEND_API_KEY: 're_test', MAIL_FROM: 'Oil Center <no-reply@oilcenter.gr>', SITE_PASSWORD: 'preview', COMMERCE_ENABLED: 'false' });
+  check('…not in catalogue mode', curtainCatalogue.length === 0, curtainCatalogue);
 
   // The two e-mail lines of the admin dashboard are worked out together and must not contradict each other.
   const { mailDashboardLines } = await import('../src/lib/startup-check');

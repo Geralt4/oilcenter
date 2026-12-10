@@ -1,0 +1,314 @@
+/*
+ * The withdrawal function (lib/withdrawals.ts, Art. 3za Law 2251/1994): the two steps, the stored statement, the hold on
+ * the order, the receipt mails and the owner's side. Runs against a throwaway COPY of the local database:
+ *   npm run test:withdrawals
+ */
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { cloneDatabase, removeClone } from './test-db';
+
+process.env.AUTH_SECRET = 'withdrawal-test-only-secret-not-used-anywhere-0123456789';
+process.env.COMMERCE_ENABLED = 'true';
+process.env.ORDERS_NOTIFY_EMAIL = 'shop-notify@example.com';
+for (const n of ['RESEND_API_KEY', 'SMTP_HOST', 'MAIL_FROM']) delete process.env[n];
+
+let dir = '';
+let failures = 0;
+function check(name: string, ok: boolean, detail?: unknown) {
+  console.log(`${ok ? '  ✓' : '  ✗'} ${name}${ok || detail === undefined ? '' : ` → ${JSON.stringify(detail)}`}`);
+  if (!ok) failures++;
+}
+
+async function main() {
+  dir = await cloneDatabase('oc-withdraw-');
+  process.env.DATA_DIR = dir; // the outbox files of the file fallback land in the throwaway folder
+  const cookieJar = new Map<string, string>();
+  let currentIp = '203.0.113.50';
+  const headersPath = require.resolve('next/headers');
+  require.cache[headersPath] = {
+    id: headersPath, filename: headersPath, loaded: true,
+    exports: {
+      headers: async () => new Headers({ 'x-forwarded-for': currentIp }),
+      cookies: async () => ({
+        get: (name: string) => (cookieJar.has(name) ? { name, value: cookieJar.get(name)! } : undefined),
+        set: (name: string, value: string) => void cookieJar.set(name, value),
+        delete: (name: string) => void cookieJar.delete(name),
+      }),
+    },
+  } as unknown as NodeJS.Module;
+  const afterTasks: Promise<unknown>[] = [];
+  await import('next/server');
+  (require.cache[require.resolve('next/server')]!.exports as { after: unknown }).after = (task: () => unknown) => void afterTasks.push(Promise.resolve().then(task));
+  const flushAfter = async () => {
+    while (afterTasks.length) await afterTasks.shift();
+  };
+  const cachePath = require.resolve('next/cache');
+  require.cache[cachePath] = { id: cachePath, filename: cachePath, loaded: true, exports: { revalidatePath: () => undefined, revalidateTag: () => undefined } } as unknown as NodeJS.Module;
+
+  const { and, eq } = await import('drizzle-orm');
+  const { db } = await import('../src/lib/db');
+  const { adminUsers, orderEvents, orders, withdrawalMails, withdrawals } = await import('../src/lib/db/schema');
+  const W = await import('../src/lib/withdrawals');
+  const { confirmWithdrawal, reviewWithdrawal } = await import('../src/app/(store)/withdraw/actions');
+  const { deliverPendingWithdrawalMail, failingWithdrawalMailCount, resendWithdrawalMail } = await import('../src/lib/withdrawal-mail');
+  const { cancelOrder, recordPayment, releaseAbandonedCardOrders } = await import('../src/lib/orders');
+  const { athensEndOfDayAfter, formatAthensDate, parseAthensDate } = await import('../src/lib/utils');
+
+  let made = 0;
+  const createdOrderIds: number[] = [];
+  const makeOrder = async (over: Partial<typeof orders.$inferInsert> = {}) => {
+    made++;
+    const [row] = await db
+      .insert(orders)
+      .values({
+        number: `OC-WTEST${made}`,
+        accessToken: `withdraw-test-token-${made}-abcdefghij`,
+        paymentMethod: 'card',
+        shippingMethod: 'courier',
+        email: 'Buyer@Example.com',
+        phone: '6900000000',
+        firstName: 'Τεστ',
+        lastName: 'Αγοραστής',
+        subtotalCents: 1990,
+        totalCents: 1990,
+        ...over,
+      })
+      .returning();
+    createdOrderIds.push(row.id);
+    return row;
+  };
+  const orderNow = async (id: number) => (await db.select().from(orders).where(eq(orders.id, id)))[0];
+  const eventsOf = async (id: number) => (await db.select().from(orderEvents).where(eq(orderEvents.orderId, id))).map((e) => e.message);
+  const fields = (over: Partial<Record<'fullName' | 'email' | 'orderNumber' | 'purchaseDescription' | 'note', string>> = {}) => ({ fullName: 'Τεστ Αγοραστής', email: 'buyer@example.com', orderNumber: '', purchaseDescription: '', note: '', ...over });
+  /** both steps, as the form does them */
+  const declare = async (f: ReturnType<typeof fields>, source: 'order_page' | 'public_form' = 'public_form', token: string | null = null) => {
+    const review = await reviewWithdrawal({ fields: f, source, token });
+    if (!review.ok) throw new Error(`review refused: ${review.message} ${JSON.stringify(review.fieldErrors)}`);
+    const confirmed = await confirmWithdrawal(review.token);
+    return { review, confirmed };
+  };
+  const byReference = async (reference: string) => (await db.select().from(withdrawals).where(eq(withdrawals.reference, reference)))[0];
+  const mailsOf = async (withdrawalId: number) => db.select().from(withdrawalMails).where(eq(withdrawalMails.withdrawalId, withdrawalId));
+  const outbox = () => {
+    try {
+      return readdirSync(path.join(dir, 'outbox')).map((f) => readFileSync(path.join(dir, 'outbox', f), 'utf8'));
+    } catch {
+      return [];
+    }
+  };
+
+  console.log('Input');
+  check('«10002», «oc 10002», «OC10002» all become OC-10002', ['10002', 'oc 10002', 'OC10002', ' oc-10002 '].every((s) => W.normalizeOrderNumber(s.trim()) === 'OC-10002'));
+  check('anything else is kept as typed (upper case, no spaces)', W.normalizeOrderNumber('abc 12') === 'ABC12');
+  const noWhich = W.WithdrawalInputSchema.safeParse(fields());
+  check('neither an order number nor a description → refused on the order-number field', !noWhich.success && noWhich.error.issues[0].path[0] === 'orderNumber');
+  check('a description alone is enough', W.WithdrawalInputSchema.safeParse(fields({ purchaseDescription: '2 × Motul 5W-30, 3/12' })).success);
+  const parsedEmail = W.WithdrawalInputSchema.parse(fields({ email: '  Buyer@Example.COM ', orderNumber: '10002' }));
+  check('e-mail is trimmed and lower-cased; number normalised', parsedEmail.email === 'buyer@example.com' && parsedEmail.orderNumber === 'OC-10002', parsedEmail);
+
+  console.log('The signed review step');
+  const draft = { ...W.WithdrawalInputSchema.parse(fields({ orderNumber: 'OC-1' })), source: 'public_form' as const, token: null };
+  const signed = W.signReview(draft);
+  const ok = W.verifyReview(signed);
+  check('a fresh token verifies and carries the statement back unchanged', ok.ok && ok.draft.fullName === draft.fullName && ok.draft.orderNumber === 'OC-1');
+  const [body, sig] = signed.split('.');
+  const tamperedBody = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, 'base64url').toString()), draft: { ...draft, fullName: 'Κάποιος Άλλος' } })).toString('base64url');
+  check('a changed statement with the old signature is refused', !W.verifyReview(`${tamperedBody}.${sig}`).ok);
+  check('garbage is refused', !W.verifyReview('nonsense').ok && !W.verifyReview(42).ok && !W.verifyReview('a.b').ok);
+  const old = W.signReview(draft, Date.now() - 3 * 60 * 60 * 1000);
+  const expired = W.verifyReview(old);
+  check('a token older than 2 hours is «expired»', !expired.ok && expired.reason === 'expired', expired);
+  check('…but its key can still be read to find a stored replay', typeof W.reviewKeyOf(old) === 'string' && W.reviewKeyOf(`${tamperedBody}.${sig}`) === null);
+
+  console.log('Declaring on a matched order (number + the order e-mail)');
+  const pending = await makeOrder({ status: 'pending', createdAt: new Date(Date.now() - 5 * 60 * 60 * 1000) });
+  const badReview = await reviewWithdrawal({ fields: fields({ email: 'not-an-email', orderNumber: pending.number }), source: 'public_form', token: null });
+  check('the review step reports field errors and stores nothing', !badReview.ok && Boolean(badReview.fieldErrors?.email) && (await db.select().from(withdrawals)).length === 0, badReview);
+  const first = await declare(fields({ orderNumber: pending.number.toLowerCase(), note: 'όλα τα προϊόντα' }));
+  check('the confirmation returns a W- reference and the time to the second', first.confirmed.ok && /^W-\d{4,}$/.test(first.confirmed.reference) && /\d{2}:\d{2}:\d{2}/.test(first.confirmed.submittedAt), first.confirmed);
+  if (!first.confirmed.ok) throw new Error('cannot go on without a declaration');
+  const w1 = await byReference(first.confirmed.reference);
+  check('stored with the order, «number_email», exactly as confirmed', w1.orderId === pending.id && w1.verification === 'number_email' && w1.note === 'όλα τα προϊόντα' && w1.email === 'buyer@example.com' && w1.source === 'public_form', w1);
+  const heldOrder = await orderNow(pending.id);
+  check('the open order is now on hold', heldOrder.withdrawalHold === true);
+  const ev1 = await eventsOf(pending.id);
+  check('the order history names the declaration (by the customer) and the hold', ev1.some((m) => m.includes(w1.reference)) && ev1.some((m) => m.includes('αναμονή')), ev1);
+  const m1 = await mailsOf(w1.id);
+  check('two mails queued: the receipt to the typed address and the shop notice (no owner notice: same address)', m1.length === 2 && m1.some((m) => m.kind === 'receipt' && m.toEmail === 'buyer@example.com') && m1.some((m) => m.kind === 'shop_notice'), m1.map((m) => m.kind));
+  await flushAfter();
+  const m1sent = await mailsOf(w1.id);
+  check('both are sent right after the reply', m1sent.every((m) => m.sentAt !== null), m1sent.map((m) => [m.kind, m.attempts, m.lastError]));
+  const receipt = outbox().find((f) => f.includes(`to: buyer@example.com`) && f.includes(w1.reference));
+  check('the receipt carries the reference, the time to the second and the order number', Boolean(receipt) && /\d{2}:\d{2}:\d{2}/.test(receipt!) && receipt!.includes(pending.number));
+  check('the shop notice goes to ORDERS_NOTIFY_EMAIL', outbox().some((f) => f.includes('to: shop-notify@example.com') && f.includes(w1.reference)));
+
+  console.log('Replays and the limit');
+  const replay = await confirmWithdrawal(first.review.ok ? first.review.token : '');
+  check('the same confirmation again returns the SAME record (double click, lost reply)', replay.ok && replay.reference === w1.reference, replay);
+  check('…and stores nothing new', (await db.select().from(withdrawals).where(eq(withdrawals.orderId, pending.id))).length === 1);
+  await flushAfter();
+  check('…and sends nothing twice', (await mailsOf(w1.id)).length === 2);
+  currentIp = '203.0.113.77';
+  const flood: boolean[] = [];
+  for (let i = 0; i < 11; i++) flood.push((await declare(fields({ purchaseDescription: `flood ${i}` }))).confirmed.ok);
+  check('10 new declarations per 10 minutes from one address; the 11th is refused and says it was NOT recorded', flood.slice(0, 10).every(Boolean) && flood[10] === false, flood);
+  const limitedReplay = await confirmWithdrawal(first.review.ok ? first.review.token : '');
+  check('…a replay still answers while limited', limitedReplay.ok && limitedReplay.reference === w1.reference);
+  await flushAfter();
+  currentIp = '203.0.113.51';
+  const expiredConfirm = await confirmWithdrawal(W.signReview(draft, Date.now() - 3 * 60 * 60 * 1000));
+  check('an expired, never-stored confirmation asks to confirm again (the form keeps the data)', !expiredConfirm.ok && expiredConfirm.expired === true, expiredConfirm);
+
+  console.log('Unmatched, token and other-address declarations');
+  const unmatched = await declare(fields({ email: 'someone@else.example', orderNumber: pending.number }));
+  const wU = unmatched.confirmed.ok ? await byReference(unmatched.confirmed.reference) : null;
+  check('a known number with a different e-mail is stored UNMATCHED, not refused', Boolean(wU) && wU!.orderId === null && wU!.verification === 'none', wU);
+  const tokenOrder = await makeOrder({ status: 'confirmed', paymentStatus: 'paid', paidAt: new Date() });
+  const viaLink = await declare(fields({ email: 'other@example.net', orderNumber: tokenOrder.number }), 'order_page', tokenOrder.accessToken);
+  const wT = viaLink.confirmed.ok ? await byReference(viaLink.confirmed.reference) : null;
+  check('from the order page with its secret link: matched by «token», whatever e-mail is typed', wT?.orderId === tokenOrder.id && wT?.verification === 'token', wT);
+  const mT = wT ? await mailsOf(wT.id) : [];
+  check('…and the order\'s own address gets an owner notice', mT.some((m) => m.kind === 'owner_notice' && m.toEmail === tokenOrder.email), mT.map((m) => [m.kind, m.toEmail]));
+  await flushAfter();
+  const otherReceipt = outbox().find((f) => f.includes('to: other@example.net') && f.includes(wT!.reference));
+  check('the receipt to another address does NOT list the order\'s products or amounts', Boolean(otherReceipt) && !otherReceipt!.includes('19,90'), otherReceipt?.slice(0, 200));
+  const forged = await declare(fields({ email: 'x@example.org', orderNumber: tokenOrder.number }), 'order_page', 'withdraw-test-token-wrong-0000000');
+  const wF = forged.confirmed.ok ? await byReference(forged.confirmed.reference) : null;
+  check('a wrong link token is not proof: unmatched', wF?.orderId === null);
+  const { customers } = await import('../src/lib/db/schema');
+  const { createSession } = await import('../src/lib/auth/session');
+  const [customer] = await db.insert(customers).values({ email: 'account-holder@example.com', passwordHash: 'x', emailVerifiedAt: new Date() }).returning();
+  const accountOrder = await makeOrder({ status: 'confirmed', paymentStatus: 'paid', customerId: customer.id, email: 'account-holder@example.com' });
+  await createSession('customer', customer.id, customer.tokenVersion);
+  const viaAccount = await declare(fields({ email: 'typed-other@example.com', orderNumber: accountOrder.number }));
+  const wA = viaAccount.confirmed.ok ? await byReference(viaAccount.confirmed.reference) : null;
+  check('signed in as the order\'s customer: matched by «account», whatever e-mail is typed', wA?.orderId === accountOrder.id && wA?.verification === 'account', wA);
+  cookieJar.clear();
+  await flushAfter();
+
+  console.log('The hold');
+  const pay = await recordPayment(pending.id, { provider: 'test', ref: 'WD-PAY-1', amountCents: pending.totalCents });
+  const paidHeld = await orderNow(pending.id);
+  check('a payment landing on a held order is recorded, but the order does not move on', pay === 'held_withdrawal' && paidHeld.paymentStatus === 'paid' && paidHeld.status === 'pending' && paidHeld.paymentFlag === 'review', { pay, status: paidHeld.status, flag: paidHeld.paymentFlag });
+  check('…with a ΠΡΟΣΟΧΗ line in the history', (await eventsOf(pending.id)).some((m) => m.startsWith('ΠΡΟΣΟΧΗ') && m.includes('υπαναχώρησης')));
+  const unpaidHeld = await makeOrder({ status: 'pending', createdAt: new Date(Date.now() - 5 * 60 * 60 * 1000) });
+  await declare(fields({ email: unpaidHeld.email.toLowerCase(), orderNumber: unpaidHeld.number }));
+  await flushAfter();
+  await releaseAbandonedCardOrders();
+  check('the 2-hour release does not cancel a held unpaid card order', (await orderNow(unpaidHeld.id)).status === 'pending');
+  check('cancelOrder with requireUnpaid leaves it alone too', !(await cancelOrder(unpaidHeld.id, 'system', 'test', { requireUnpaid: true })) && (await orderNow(unpaidHeld.id)).status === 'pending');
+  const { retryCardPayment } = await import('../src/app/(store)/checkout/actions');
+  const retry = await retryCardPayment(unpaidHeld.number, unpaidHeld.accessToken);
+  check('the buyer cannot start a new card payment on it', !retry.ok && retry.message.includes('υπαναχώρησης'), retry);
+  const completed = await makeOrder({ status: 'completed', paymentStatus: 'paid', receivedAt: new Date(Date.now() - 3 * 86400_000) });
+  const late = await declare(fields({ email: 'buyer@example.com', orderNumber: completed.number }));
+  check('a completed (received) order gets the declaration but no hold', late.confirmed.ok && (await orderNow(completed.id)).withdrawalHold === false);
+
+  console.log('Admin');
+  const [admin] = await db.select().from(adminUsers);
+  await createSession('admin', admin.id, admin.tokenVersion);
+  const actions = await import('../src/app/admin/actions');
+  const form = (f: Record<string, string>) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(f)) fd.append(k, v);
+    return fd;
+  };
+  const statusForm = (o: { id: number; status: string; paymentStatus: string }, status: string, extra: Record<string, string> = {}) =>
+    form({ id: String(o.id), status, loadedStatus: o.status, paymentStatus: o.paymentStatus, loadedPayment: o.paymentStatus, ...extra });
+  const held = await orderNow(unpaidHeld.id);
+  const refused = await actions.updateOrder(null, statusForm(held, 'confirmed'));
+  check('a held order is not moved on by a plain save', refused?.ok === false && (await orderNow(held.id)).status === 'pending', refused);
+  const overridden = await actions.updateOrder(null, statusForm(held, 'confirmed', { withdrawalOverride: 'on' }));
+  check('…it is with the override ticked, and the history says so', overridden?.ok === true && (await orderNow(held.id)).status === 'confirmed' && (await eventsOf(held.id)).some((m) => m.includes('παρά') || m.includes('ενώ υπάρχει δήλωση')), overridden);
+  const heldPaid = await orderNow(pending.id);
+  const cancelled = await actions.updateOrder(null, statusForm(heldPaid, 'cancelled'));
+  check('cancelling a held order needs no override', cancelled?.ok === true && (await orderNow(pending.id)).status === 'cancelled', cancelled);
+
+  // a declaration arriving AFTER the admin page was loaded also stops the save
+  const racing = await makeOrder({ status: 'confirmed', paymentStatus: 'paid' });
+  const loadedBefore = await orderNow(racing.id);
+  await declare(fields({ email: 'buyer@example.com', orderNumber: racing.number }));
+  await flushAfter();
+  const raced = await actions.updateOrder(null, statusForm(loadedBefore, 'shipped'));
+  check('a declaration made while the admin page was open still stops «Απεστάλη»', raced?.ok === false && (await orderNow(racing.id)).status === 'confirmed', raced);
+
+  const toComplete = await makeOrder({ status: 'shipped', paymentStatus: 'paid', createdAt: new Date(Date.now() - 5 * 86400_000) });
+  const done = await actions.updateOrder(null, statusForm(toComplete, 'completed', { loadedReceivedAt: '', receivedAt: '' }));
+  const completedNow = await orderNow(toComplete.id);
+  check('«Ολοκληρώθηκε» without a receipt date fills in today', done?.ok === true && completedNow.receivedAt !== null && formatAthensDate(completedNow.receivedAt) === formatAthensDate(new Date()), [done, completedNow.receivedAt]);
+  const yesterday = formatAthensDate(new Date(Date.now() - 86400_000));
+  const corrected = await actions.updateOrder(null, form({ id: String(toComplete.id), status: 'completed', loadedStatus: 'completed', paymentStatus: 'paid', loadedPayment: 'paid', loadedReceivedAt: String(completedNow.receivedAt!.getTime()), receivedAt: yesterday }));
+  check('the receipt date can be corrected', corrected?.ok === true && formatAthensDate((await orderNow(toComplete.id)).receivedAt) === yesterday, corrected);
+  const stale = await actions.updateOrder(null, form({ id: String(toComplete.id), status: 'completed', loadedStatus: 'completed', paymentStatus: 'paid', loadedPayment: 'paid', loadedReceivedAt: String(completedNow.receivedAt!.getTime()), receivedAt: formatAthensDate(new Date(Date.now() - 3 * 86400_000)) }));
+  check('…but a stale tab cannot overwrite a correction made meanwhile', stale?.ok === false && formatAthensDate((await orderNow(toComplete.id)).receivedAt) === yesterday, stale);
+  const future = await actions.updateOrder(null, form({ id: String(toComplete.id), status: 'completed', loadedStatus: 'completed', paymentStatus: 'paid', loadedPayment: 'paid', receivedAt: formatAthensDate(new Date(Date.now() + 3 * 86400_000)) }));
+  check('a future receipt date is refused', future?.ok === false, future);
+
+  // resolve: the hold lifts only when no open declaration is left
+  const racingNow = await orderNow(racing.id);
+  check('(the racing order is held)', racingNow.withdrawalHold === true);
+  const [wRacing] = await db.select().from(withdrawals).where(eq(withdrawals.orderId, racing.id));
+  const noReason = await actions.resolveWithdrawal(null, form({ id: String(wRacing.id), orderId: String(racing.id), outcome: 'not_eligible' }));
+  check('«not eligible» needs a note', noReason?.ok === false);
+  const resolved = await actions.resolveWithdrawal(null, form({ id: String(wRacing.id), orderId: String(racing.id), outcome: 'refunded_full', resolutionNote: 'Viva refund 123' }));
+  check('resolving the only declaration lifts the hold', resolved?.ok === true && (await orderNow(racing.id)).withdrawalHold === false, resolved);
+  check('…and resolving twice says so', (await actions.resolveWithdrawal(null, form({ id: String(wRacing.id), outcome: 'refunded_full' })))?.ok === false);
+
+  // attach: an unmatched declaration tied to an open order holds it
+  const openForAttach = await makeOrder({ status: 'confirmed', paymentStatus: 'paid', email: 'attach@example.com' });
+  const attachResult = await actions.attachWithdrawal(null, form({ id: String(wU!.id), orderNumber: openForAttach.number.toLowerCase() }));
+  check('attaching an unmatched declaration links it and holds the open order', attachResult?.ok === true && (await byReference(wU!.reference)).orderId === openForAttach.id && (await orderNow(openForAttach.id)).withdrawalHold === true, attachResult);
+  check('…and it cannot be attached twice', (await actions.attachWithdrawal(null, form({ id: String(wU!.id), orderNumber: openForAttach.number })))?.ok === false);
+
+  console.log('Mail failures are visible at once and retried');
+  const realFetch = globalThis.fetch;
+  process.env.RESEND_API_KEY = 're_test_failing';
+  process.env.MAIL_FROM = 'Oil Center <no-reply@oilcenter.gr>';
+  globalThis.fetch = (async () => new Response('{"message":"service down"}', { status: 503 })) as typeof fetch;
+  const failingDecl = await declare(fields({ purchaseDescription: 'mail failure test' }));
+  await flushAfter();
+  const wM = failingDecl.confirmed.ok ? await byReference(failingDecl.confirmed.reference) : null;
+  const failed = wM ? await mailsOf(wM.id) : [];
+  check('a failed send is counted, kept with its reason and scheduled again', failed.length === 2 && failed.every((m) => m.sentAt === null && m.attempts === 1 && m.nextAttemptAt !== null && Boolean(m.lastError)), failed.map((m) => [m.attempts, m.lastError]));
+  check('…the error does not quote the recipient', failed.every((m) => !m.lastError!.includes('buyer@example.com')));
+  check('…and the dashboard counts it from the FIRST failure', (await failingWithdrawalMailCount()) >= 2);
+  check('the sweep does not retry before the back-off', (await deliverPendingWithdrawalMail()) === 0);
+  globalThis.fetch = realFetch;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.MAIL_FROM;
+  const resent = await resendWithdrawalMail(wM!.id);
+  check('«Αποστολή ξανά» sends them now', resent === 2 && (await mailsOf(wM!.id)).every((m) => m.sentAt !== null), resent);
+
+  console.log('The 14 days');
+  const recv = parseAthensDate('2026-12-01', 'start')!;
+  const deadline = W.withdrawalDeadline(new Date(recv.getTime() + 15 * 3600_000))!;
+  check('received 1 December → the period ends at the end of 15 December, Athens time', formatAthensDate(deadline) === '2026-12-15' && formatAthensDate(new Date(deadline.getTime() + 1)) === '2026-12-16', deadline.toISOString());
+  const dst = athensEndOfDayAfter(parseAthensDate('2026-03-20', 'start')!, 14);
+  check('…across the spring clock change too (20 March → 3 April)', formatAthensDate(dst) === '2026-04-03' && formatAthensDate(new Date(dst.getTime() + 1)) === '2026-04-04', dst.toISOString());
+  const recvOrder = { receivedAt: recv, status: 'completed' as const };
+  check('inside on the last evening, outside the next morning', W.windowStatus(parseAthensDate('2026-12-15', 'end')!, recvOrder) === 'inside' && W.windowStatus(parseAthensDate('2026-12-16', 'start')!, recvOrder) === 'outside');
+  check('an order not yet received: «before receipt», never «late»', W.windowStatus(new Date(), { receivedAt: null, status: 'confirmed' }) === 'before_receipt');
+  check('a completed order without a receipt date: «unknown»', W.windowStatus(new Date(), { receivedAt: null, status: 'completed' }) === 'unknown');
+
+  console.log('Visibility');
+  check('the footer link shows whenever this visitor can order', await W.withdrawalLinkVisible(true));
+  const anyReal = await W.hasRealOrders();
+  check('…and with ordering closed it follows whether a real order exists', (await W.withdrawalLinkVisible(false)) === anyReal);
+
+  console.log('Cleanup');
+  await db.delete(withdrawals);
+  for (const id of createdOrderIds) await db.delete(orders).where(eq(orders.id, id));
+  await db.delete(customers).where(eq(customers.id, customer.id));
+  check('the rows of this run are gone', (await db.select().from(withdrawals)).length === 0 && (await db.select().from(orders).where(and(eq(orders.id, createdOrderIds[0])))).length === 0);
+}
+
+main()
+  .catch((err) => {
+    console.error(err);
+    failures++;
+  })
+  .finally(async () => {
+    if (dir) await removeClone(dir);
+    console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
+    process.exit(failures ? 1 : 0);
+  });

@@ -61,6 +61,10 @@ export function checkProductionWarnings(): string[] {
   if (commerceEnabled() && resendWithoutSender()) {
     warnings.push("MAIL_FROM is not set while mail goes through Resend (RESEND_API_KEY) and commerce is on — mail is sent from Resend's test address, which delivers only to the Resend account's own mailbox, so customers get no order or payment e-mails. Set MAIL_FROM to a sender on a domain verified in Resend (e.g. Oil Center <no-reply@oilcenter.gr>).");
   }
+  // the pre-launch curtain (proxy.ts) also locks /withdraw: buyers could not withdraw online from what they bought
+  if (commerceEnabled() && process.env.SITE_PASSWORD?.trim()) {
+    warnings.push('SITE_PASSWORD is set while commerce is on — the password curtain also hides the withdrawal page (/withdraw). Remove SITE_PASSWORD before online ordering opens.');
+  }
   if (commerceEnabled() && vivaConfigured() && (!vivaEnv('VIVA_MERCHANT_ID') || !vivaEnv('VIVA_API_KEY'))) {
     warnings.push("Viva card payments are on but VIVA_MERCHANT_ID / VIVA_API_KEY are missing. Viva's dashboard cannot verify the webhook. Until it is registered, a payment whose buyer closes the tab may need manual reconciliation. Set both in Viva → Settings → API Access.");
   }
@@ -90,6 +94,16 @@ export function checkProductionConfig(): string[] {
     // http is only acceptable on a developer's machine; anything public must terminate TLS.
     if (siteHost && !/^https:\/\//i.test(site) && !isLocalHost(siteHost)) {
       problems.push(`SITE_URL "${site}" is not https:// — cookies would not be marked Secure and payment return URLs would be insecure.`);
+    }
+  }
+
+  // The withdrawal function owes the buyer a receipt by e-mail at once (lib/withdrawals.ts), whatever COMMERCE_ENABLED says,
+  // so a public site must really send mail: the file fallback of email.ts would «send» it into a folder nobody reads.
+  if (siteHost && !isLocalHost(siteHost)) {
+    if (!resendConfigured() && !process.env.SMTP_HOST?.trim()) {
+      problems.push('No mail service is configured (RESEND_API_KEY or SMTP_HOST) on a public site — withdrawal receipts and order e-mails would only be written to files. Configure Resend (RESEND_API_KEY + MAIL_FROM) or SMTP.');
+    } else if (resendWithoutSender()) {
+      problems.push("MAIL_FROM is not set while mail goes through Resend (RESEND_API_KEY) on a public site — mail would leave from Resend's test address, which delivers only to the Resend account's own mailbox, so buyers would get no withdrawal receipt. Set MAIL_FROM to a sender on a domain verified in Resend (e.g. Oil Center <no-reply@oilcenter.gr>).");
     }
   }
 

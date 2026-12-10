@@ -52,6 +52,7 @@ jobs:
       - run: npm run test:feed
       - run: npm run test:catalog
       - run: npm run test:admin
+      - run: npm run test:withdrawals
 
   browser:
     name: Production build and browser flows

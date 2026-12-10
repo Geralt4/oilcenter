@@ -89,6 +89,8 @@ export async function retryCardPayment(number: string, token: string): Promise<{
   if (!order || !safeEqual(order.accessToken, token)) return { ok: false, message: 'Η παραγγελία δεν βρέθηκε.' };
   // only an open payment can be retried: a paid or REFUNDED order must not be charged again
   if (order.paymentMethod !== 'card' || (order.paymentStatus !== 'pending' && order.paymentStatus !== 'failed') || order.status === 'cancelled') return { ok: false, message: 'Η παραγγελία δεν αναμένει πληρωμή.' };
+  // the buyer declared a withdrawal: no new charge until the shop has dealt with it (lib/withdrawals.ts)
+  if (order.withdrawalHold) return { ok: false, message: 'Έχετε υποβάλει δήλωση υπαναχώρησης για αυτή την παραγγελία: δεν χρειάζεται πληρωμή. Θα επικοινωνήσουμε μαζί σας.' };
   // a flagged order may already have been charged (e.g. a payment with the wrong amount): the owner sorts it out, no second charge
   if (order.paymentFlag !== null) return { ok: false, message: 'Η πληρωμή σας ελέγχεται από το κατάστημα. Μην πληρώσετε ξανά· θα επικοινωνήσουμε μαζί σας.' };
   // a delayed payment (SEPA…) the buyer already finished is still on its way: a second charge would double it
