@@ -73,15 +73,18 @@ const nextConfig: NextConfig = {
   },
   // Keep whatever search equity the 2015 static site still has.
   async redirects() {
-    const brandPages = ['accelerate', 'castrol', 'aral', 'shell', 'valvoline', 'mobil', 'selenia', 'motul'];
+    const brandPages = ['accelerate', 'castrol', 'aral', 'shell', 'valvoline', 'mobil', 'selenia', 'motul', 'total', 'elf'];
     return [
       { source: '/index.html', destination: '/', permanent: true },
       { source: '/contact.html', destination: '/contact', permanent: true },
       { source: '/fotos.html', destination: '/about', permanent: true },
       { source: '/chemicals.html', destination: '/category/chimika-prostheta', permanent: true },
       { source: '/parts.html', destination: '/products', permanent: true },
-      { source: '/total.html', destination: '/products', permanent: true },
-      { source: '/elf.html', destination: '/products', permanent: true },
+      {
+        source: '/catalogs/accelerate_Produktrange_.pdf',
+        destination: 'https://www.accelerate-lubricants.de/wp-content/uploads/2020/09/accelerate_produktrange_product_range_rev_08_2020_.pdf',
+        statusCode: 301,
+      },
       ...brandPages.map((b) => ({ source: `/${b}.html`, destination: `/brand/${b}`, permanent: true })),
     ];
   },
