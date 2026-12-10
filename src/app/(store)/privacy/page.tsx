@@ -4,6 +4,7 @@ import { LegalShell } from '@/components/store/legal-shell';
 import { ordersOpen } from '@/lib/commerce-flag';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
+import { hasRealOrders } from '@/lib/withdrawals';
 
 export const metadata: Metadata = {
   title: 'Πολιτική απορρήτου',
@@ -15,7 +16,8 @@ export default async function PrivacyPage() {
   const { shop, storefront } = await getSettings();
   // Catalogue mode (lib/catalogue-mode.ts): with online ordering closed there are no orders, accounts, card payments or
   // parcels, so the lines about them are left out — the policy describes what the site does today.
-  const selling = ordersOpen(storefront);
+  // the order data of past purchases is still held (and described here) after ordering closes
+  const selling = ordersOpen(storefront) || (await hasRealOrders());
   return (
     <LegalShell href="/privacy" title="Πολιτική απορρήτου" updated="Δεκέμβριος 2026">
       <h2>Υπεύθυνος επεξεργασίας</h2>

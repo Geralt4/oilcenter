@@ -53,6 +53,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
           <p className="mt-1 text-sm text-amber-900">
             Δεν ξεκινά νέα πληρωμή με κάρτα, η παραγγελία δεν ακυρώνεται αυτόματα και δεν προχωρά σε αποστολή ή παραλαβή. Επικοινωνήστε με τον πελάτη, επιστρέψτε ό,τι πλήρωσε μέσα σε 14 ημέρες και σημειώστε τη δήλωση ως διεκπεραιωμένη πιο κάτω ({openDeclarations.map((w) => w.reference).join(', ')}).
             Αν η παραγγελία δεν έχει σταλεί, συνήθως αρκεί να την ακυρώσετε.
+            {openDeclarations.some((w) => w.verification === 'number_email' || w.verification === 'none') && (
+              <strong className="mt-1 block">Προσοχή: η δήλωση έγινε μόνο με αριθμό παραγγελίας και e-mail (ή αντιστοιχίστηκε από τη διαχείριση): δεν αποδεικνύει ότι την έκανε ο ίδιος ο αγοραστής. Αν έχετε αμφιβολία, επιβεβαιώστε τηλεφωνικά πριν ακυρώσετε.</strong>
+            )}
           </p>
           <a href="#withdrawals" className="mt-2 inline-block text-sm font-semibold text-amber-950 underline">Στη δήλωση</a>
         </div>
@@ -165,7 +168,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 {order.withdrawalHold && <Check name="withdrawalOverride" label="Προχώρησε την παραγγελία παρά τη δήλωση υπαναχώρησης" hint="Μόνο αν ο πελάτης ανακάλεσε τη δήλωση ή συμφωνήσατε κάτι άλλο. Η ακύρωση δεν το χρειάζεται." />}
                 <Check name="notify" label="Ενημέρωση του πελάτη με e-mail" hint="Στέλνεται μόνο όταν αλλάζει η κατάσταση." defaultChecked />
                 <Field label="Παραλαβή από τον πελάτη" hint="Από αυτή τη μέρα μετρούν οι 14 ημέρες υπαναχώρησης. Συμπληρώνεται σήμερα όταν η παραγγελία γίνεται «Ολοκληρώθηκε»· διορθώστε τη αν ο πελάτης την παρέλαβε άλλη μέρα.">
-                  <input type="date" name="receivedAt" defaultValue={formatAthensDate(order.receivedAt)} max={formatAthensDate(new Date())} className="field tabular" />
+                  <input key={order.receivedAt?.getTime() ?? 'none'} type="date" name="receivedAt" defaultValue={formatAthensDate(order.receivedAt)} max={formatAthensDate(new Date())} className="field tabular" />
                 </Field>
                 <Field label="Πληρωμή" hint={order.paymentMethod === 'card' ? 'Οι πληρωμές με κάρτα σημειώνονται αυτόματα. Αν επιστρέψατε ΟΛΟΚΛΗΡΗ την πληρωμή στον πάροχο πληρωμών, επιλέξτε «Επιστροφή χρημάτων». Αν επιστρέψατε μόνο μια δεύτερη πληρωμή, αφήστε το όπως είναι και πατήστε «Το χειρίστηκα» στο κόκκινο πλαίσιο.' : 'Επιλέξτε «Εξοφλήθηκε» όταν εισπράξετε (αντικαταβολή, κατάθεση, στο κατάστημα).'}>
                   <select name="paymentStatus" defaultValue={order.paymentStatus} className="field cursor-pointer">

@@ -31,7 +31,7 @@ Admin login = `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `.env.local`. Change the pas
 | `npm run test:orders` | order logic, incl. availability and payment outcomes, the confirmation-mail state the order page reads, the checkout's length limits, the footer's service line and the Stripe return link with its per-address limit (runs on a throwaway snapshot of the DB) — 355 checks |
 | `npm run test:viva` | Viva adapter with a mocked `fetch`: create, return, webhook, pending payments, timeouts, IP allow-list, unmatched payments — 228 checks |
 | `npm run test:admin` | admin actions: prices and CSV round trip, sales, coupons, orders and payment review, categories, product sizes, IBANs, the settings behind the identity confirmation, a password change with 2FA, a sign-in crossed by each change that ends the sessions of an account, customer and admin sign-in and password-reset limits, given-up payment mails, registration and account activation, products with history kept, `create-admin`, `skroutz-prices --force`, and the data patches (a failing one, their order, a retry giving the result of a clean run, the dashboard record, the copied Google texts, the dead safety data sheet link and the «Ανταλλακτικά» categories) — 466 checks |
-| `npm run test:withdrawals` | the withdrawal function: the signed review step, the stored statement, replays and the limit, matching (link, account, number + e-mail, none), the hold against payments, releases and admin moves, the receipt date and the 14 days across a clock change, the mails and their retries — 64 checks |
+| `npm run test:withdrawals` | the withdrawal function: the signed review step, the stored statement, replays and the limit, matching (link, account, number + e-mail, none), the hold against payments, releases and admin moves, the receipt date and the 14 days across a clock change, the mails and their retries, the per-address and site-wide limits, detaching a wrong match, the deadline moved past weekends and Greek holidays — 78 checks |
 | `npm run test:catalog` | catalogue data, search, sizes and hazard tables, the saved cart and favourites (tabs, migration), the checkout draft and the product title and description for Google — 153 checks |
 | `npm run test:security` | commerce switch, MFA, limits, upload tokens/deadline/rollback, media symlinks, constant-time access tokens, the admin-session scan, backup encryption, statistics limits, mail transport (file fallback, SMTP timeouts, address redaction), `seed --force` and `package.json` — 275 checks |
 | `npm run test:feed` | Skroutz feed regression test: what is listed, valid XML, barcodes, cache and rate limit (same throwaway snapshot) — 104 checks |
@@ -78,7 +78,7 @@ first as a catalogue, later with ordering — is in [`TEST-RUN.md`](TEST-RUN.md)
    not the courier's actual contract. Set the real ones.
 8. **Legal pages** (terms, privacy, cookies, returns, shipping) are good-faith templates around Greek/EU consumer law.
    They are not legal advice — have a lawyer review them.
-9. **E-mail**: set `RESEND_API_KEY` (Resend's HTTPS API — needed on hosts that block outgoing SMTP, such as Railway below its Pro plan) or the `SMTP_*` variables. Without either, e-mails are written to `data/outbox/*.html` instead of sent. **On a public `SITE_URL` the server refuses to boot without a mail service, and with Resend but no `MAIL_FROM`**: the withdrawal receipt (below) is owed at once, whatever `COMMERCE_ENABLED` says.
+9. **E-mail**: set `RESEND_API_KEY` (Resend's HTTPS API — needed on hosts that block outgoing SMTP, such as Railway below its Pro plan) or the `SMTP_*` variables. Without either, e-mails are written to `data/outbox/*.html` instead of sent. **On a public `SITE_URL` with commerce on, the server refuses to boot without a mail service, and with Resend but no `MAIL_FROM`**: order mail and the withdrawal receipt (below) are owed at once. With commerce off it only warns at boot, since buyers of earlier orders can still withdraw.
 9b. **Withdrawal function** (Art. 3za Law 2251/1994, added by Law 5317/2026 Art. 69; Art. 11a Directive 2011/83/EU as
     amended by Directive 2023/2673). Buyers withdraw online at `/withdraw` (also from the order page) in two steps:
     a statement (name, e-mail, which purchase), then a summary with one «Επιβεβαίωση υπαναχώρησης» button. They get a
@@ -92,7 +92,10 @@ first as a catalogue, later with ordering — is in [`TEST-RUN.md`](TEST-RUN.md)
     the 14 days. **For the lawyer:** the button wordings are in `src/lib/withdrawal-labels.ts` and were not checked
     against the published Greek text; confirm them before ordering opens. The pre-launch curtain (`SITE_PASSWORD`) also
     hides `/withdraw`: remove it before opening ordering (a boot warning and a dashboard line say so). Refund amounts and
-    stock disposition are recorded by hand for now.
+    stock disposition are recorded by hand for now. Limits on the form: 10 declarations per connection (IPv6 per /64) per
+    10 minutes, 5 receipts per typed address per day, 120 declarations per hour for the whole site; a refused one is told it
+    was NOT recorded and given the e-mail and phone. The 14-day end shown to the owner moves past weekends and Greek public
+    holidays (Regulation 1182/71); receipt times carry their UTC offset.
 10. **Card payments**: see below. Until a provider is configured the "card" option is simply not offered.
 10b. **Online ordering is closed** (*Ρυθμίσεις → Λειτουργία καταστήματος → «Το κατάστημα δέχεται online παραγγελίες»*,
     off by default). Visitors can browse, see prices and fill a cart, but the cart and `/checkout` show "οι online

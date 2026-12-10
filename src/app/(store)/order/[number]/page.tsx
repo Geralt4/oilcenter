@@ -72,14 +72,14 @@ export default async function OrderPage({ params, searchParams }: Props) {
   const awaitingCard = unpaidCard && !paymentUnderReview && !paymentProcessing && !heldForWithdrawal;
 
   // The cart is emptied here, not in the checkout form: only when the order is shown as placed or paid, or paid and still settling.
-  const clearCart = (justPlaced && !unpaidCard) || (paymentProcessing && unpaidCard);
+  const clearCart = !heldForWithdrawal && ((justPlaced && !unpaidCard) || (paymentProcessing && unpaidCard));
 
   return (
     <div className="container-page max-w-4xl py-8 sm:py-12">
       {/* what the buyer typed stays when the card payment could not start: «Ολοκλήρωση παραγγελίας» opens a filled form */}
       {!cardUnavailable && <ClearCheckoutDraft />}
       {clearCart && <ClearCart />}
-      {justPlaced && !unpaidCard && (
+      {justPlaced && !unpaidCard && !heldForWithdrawal && (
         // green for «all went well»; amber when the confirmation mail could not be sent (the order itself is fine, the buyer needs to keep its number)
         <div id="order-thanks" role="status" className={cn('mb-8 rounded-3xl p-6 text-center sm:p-8', mailState === 'failed' ? 'border border-amber-200 bg-amber-50' : 'bg-emerald-50')}>
           {mailState === 'failed' ? <CircleAlert className="mx-auto h-12 w-12 text-amber-600" /> : <CircleCheck className="mx-auto h-12 w-12 text-emerald-600" />}
@@ -130,7 +130,7 @@ export default async function OrderPage({ params, searchParams }: Props) {
       {heldForWithdrawal && (
         <div role="status" className="mb-8 rounded-3xl border border-amber-200 bg-amber-50 p-6">
           <h2 className="flex items-center gap-2 font-bold text-amber-950"><CircleAlert className="h-5 w-5" />Λάβαμε τη δήλωση υπαναχώρησής σας</h2>
-          <p className="mt-1.5 text-sm text-amber-900">Η παραγγελία δεν προχωρά μέχρι να τη χειριστούμε{unpaidCard ? ' και δεν χρειάζεται να πληρώσετε' : ''}. Θα επικοινωνήσουμε μαζί σας για τα επόμενα βήματα.</p>
+          <p className="mt-1.5 text-sm text-amber-900">Η παραγγελία δεν προχωρά μέχρι να τη χειριστούμε{order.paymentStatus === 'pending' || order.paymentStatus === 'failed' ? ' και δεν χρειάζεται να πληρώσετε' : ''}. Θα επικοινωνήσουμε μαζί σας για τα επόμενα βήματα.</p>
           <div className="mt-4">
             <a href={telHref(shop.phone)} className={buttonClass({ variant: 'outline', className: 'tabular' })}><Phone className="h-4 w-4" />{shop.phone}</a>
           </div>
@@ -183,7 +183,7 @@ export default async function OrderPage({ params, searchParams }: Props) {
         <p className="mt-6 rounded-2xl bg-ink-900 p-4 text-sm text-white">Αριθμός αποστολής{order.trackingCarrier ? ` (${order.trackingCarrier})` : ''}: <strong className="tabular text-oil-300">{order.trackingNumber}</strong></p>
       )}
 
-      {order.paymentMethod === 'bank_transfer' && order.paymentStatus === 'pending' && order.status !== 'cancelled' && (
+      {order.paymentMethod === 'bank_transfer' && order.paymentStatus === 'pending' && order.status !== 'cancelled' && !heldForWithdrawal && (
         <section className="mt-6 rounded-3xl border border-oil-200 bg-oil-50 p-6">
           <h3 className="font-bold text-ink-950">Πληρωμή με τραπεζική κατάθεση</h3>
           <p className="mt-1 text-sm text-ink-700">Καταθέστε <strong className="tabular">{formatPrice(order.totalCents)}</strong> με αιτιολογία <strong className="tabular">{order.number}</strong>. Η παραγγελία αποστέλλεται μόλις επιβεβαιωθεί η κατάθεση.</p>

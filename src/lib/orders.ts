@@ -324,7 +324,8 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
             'system',
             tx,
           );
-          return refunded ? 'paid_after_refund' : 'paid_after_manual';
+          // on hold for a withdrawal: no order confirmation goes out (held_withdrawal sends the owner's alert only)
+          return refunded ? 'paid_after_refund' : order.withdrawalHold ? 'held_withdrawal' : 'paid_after_manual';
         }
         if (!(await claimAttemptStatus(orderId, info.provider, info.attemptRef!, 'paid', info.ref, ['created', 'processing', 'failed'], tx))) return 'already_flagged';
         await flagForReview(orderId, tx);

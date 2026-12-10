@@ -161,6 +161,8 @@ const dateTimeSecondsFmt = new Intl.DateTimeFormat('el-GR', {
   second: '2-digit',
   hourCycle: 'h23',
   timeZone: 'Europe/Athens',
+  // the offset makes the moment unambiguous (the hour repeated when the clocks go back in October) on a durable receipt
+  timeZoneName: 'shortOffset',
 });
 
 /** «10/12/2026, 18:04:31» in Athens time: for records whose exact moment matters (a withdrawal declaration's receipt). */

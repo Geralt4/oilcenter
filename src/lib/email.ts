@@ -142,11 +142,12 @@ export async function sendMailDetailed(mail: Mail): Promise<{ ok: boolean; error
   } catch (err) {
     // Errors can quote the recipient in an outbox path or a refusal. Mask both forms before replacing an overlapping subject.
     const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
-    const masked = redactAddressIn(redactAddressIn(detail, mail.to), fileAddress);
+    // the reply-to is the buyer's address on a withdrawal notice: masked too
+    const masked = redactAddressIn(redactAddressIn(mail.replyTo ? redactAddressIn(detail, mail.replyTo) : detail, mail.to), fileAddress);
     const safeDetail = mail.subject ? masked.replace(new RegExp(escapeRegExp(mail.subject), 'gi'), '[redacted]') : masked;
     console.error(`[mail] failed to send to ${redactEmail(mail.to)}:`, safeDetail);
     const short = err instanceof Error ? err.message : String(err);
-    const shortMasked = redactAddressIn(redactAddressIn(short, mail.to), fileAddress);
+    const shortMasked = redactAddressIn(redactAddressIn(mail.replyTo ? redactAddressIn(short, mail.replyTo) : short, mail.to), fileAddress);
     return { ok: false, error: (mail.subject ? shortMasked.replace(new RegExp(escapeRegExp(mail.subject), 'gi'), '[redacted]') : shortMasked).slice(0, 300) };
   }
 }
@@ -311,7 +312,11 @@ export function withdrawalReceiptMail(w: Withdrawal, order: OrderWithItems | nul
   const known = showOrder && order ? order : null;
   const steps = [
     `Αν έχετε ήδη παραλάβει τα προϊόντα, επιστρέψτε τα το αργότερο μέσα σε ${WITHDRAWAL_WINDOW_DAYS} ημέρες από σήμερα: στείλτε τα στη διεύθυνση ${esc(shop.legalName)}, ${esc(fullAddress(shop))} ή φέρτε τα στο κατάστημα.`,
-    known ? REFUND_WAY[known.paymentMethod] : 'Θα επικοινωνήσουμε μαζί σας για τον τρόπο επιστροφής των χρημάτων.',
+    !known
+      ? 'Θα επικοινωνήσουμε μαζί σας για τον τρόπο επιστροφής των χρημάτων.'
+      : known.paymentStatus === 'paid'
+        ? REFUND_WAY[known.paymentMethod]
+        : 'Η παραγγελία δεν έχει εξοφληθεί: δεν χρειάζεται να πληρώσετε. Αν έχει γίνει κάποια χρέωση, θα σας την επιστρέψουμε.',
     `Επιστρέφουμε τα χρήματα το αργότερο μέσα σε ${WITHDRAWAL_WINDOW_DAYS} ημέρες από σήμερα. Μπορούμε να τα επιστρέψουμε αφού παραλάβουμε τα προϊόντα ή την απόδειξη ότι τα στείλατε.`,
   ];
   const body = `<p style="${P}">Γεια σας ${esc(w.fullName)}, λάβαμε τη δήλωσή σας ότι υπαναχωρείτε από τη σύμβαση αγοράς${known ? ` (παραγγελία <strong>${esc(known.number)}</strong>)` : ''}. Αυτό το e-mail είναι η απόδειξη παραλαβής της: κρατήστε το.</p>${statementBlock(w)}${known ? itemsTable(known) : ''}

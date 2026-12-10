@@ -245,12 +245,18 @@ async function main() {
   check('a complete production configuration passes', good.length === 0, good);
 
   // A public site must send mail: the withdrawal receipt is owed at once, whatever COMMERCE_ENABLED says
-  const mailProblems = (env: Partial<Record<(typeof mailEnv)[number], string>>, site = 'https://www.oilcenter.gr') => {
+  const mailProblems = (env: Partial<Record<(typeof mailEnv)[number], string>>, site = 'https://www.oilcenter.gr', commerce = 'true') => {
     withMail(env);
-    return cfg('x'.repeat(48), site, 'false').filter((p) => /mail service|MAIL_FROM/.test(p));
+    return cfg('x'.repeat(48), site, commerce).filter((p) => /mail service|MAIL_FROM/.test(p));
   };
   const noMail = mailProblems({});
-  check('public site without Resend or SMTP → boot-stopping problem, also with commerce off', noMail.length === 1 && noMail[0].includes('RESEND_API_KEY or SMTP_HOST'), noMail);
+  check('public site with commerce on and without Resend or SMTP → boot-stopping problem', noMail.length === 1 && noMail[0].includes('RESEND_API_KEY or SMTP_HOST'), noMail);
+  check('…with commerce off it does not stop the boot (a catalogue site must keep running)', mailProblems({}, 'https://www.oilcenter.gr', 'false').length === 0);
+  const { checkProductionWarnings: warningsNow } = await import('../src/lib/startup-check');
+  withMail({ COMMERCE_ENABLED: 'false' });
+  process.env.SITE_URL = 'https://www.oilcenter.gr';
+  const offWarnings = warningsNow().filter((w) => w.includes('/withdraw'));
+  check('…but it is warned about at every boot (earlier buyers are still owed withdrawal receipts)', offWarnings.length === 1, offWarnings);
   check('…a blank SMTP_HOST counts as unset', mailProblems({ SMTP_HOST: '  ' }).length === 1);
   check('…SMTP alone is enough', mailProblems({ SMTP_HOST: 'smtp.example.gr' }).length === 0);
   const resendNoFrom = mailProblems({ RESEND_API_KEY: 're_test', MAIL_FROM: '  ' });

@@ -6,6 +6,7 @@ import { requireAdmin } from '@/lib/auth/session';
 import { db } from '@/lib/db';
 import { orders, withdrawalMails, withdrawals } from '@/lib/db/schema';
 import { cn } from '@/lib/utils';
+import { withdrawalIdsWithFailingMail } from '@/lib/withdrawal-mail';
 
 export const metadata = { title: 'Υπαναχωρήσεις' };
 
@@ -15,28 +16,30 @@ const PER_PAGE = 20;
 export default async function AdminWithdrawalsPage({ searchParams }: { searchParams: Promise<{ view?: string; page?: string }> }) {
   await requireAdmin();
   const sp = await searchParams;
-  const view = sp.view === 'done' ? 'done' : 'open';
+  const view = sp.view === 'done' ? 'done' : sp.view === 'failing' ? 'failing' : 'open';
   const page = Math.max(1, Number(sp.page) || 1);
-  const where = view === 'open' ? isNull(withdrawals.resolvedAt) : isNotNull(withdrawals.resolvedAt);
+  // «Δεν στάλθηκαν»: declarations, open or handled, with a withdrawal mail that failed in the last 30 days
+  const failingIds = await withdrawalIdsWithFailingMail();
+  const where = view === 'open' ? isNull(withdrawals.resolvedAt) : view === 'done' ? isNotNull(withdrawals.resolvedAt) : inArray(withdrawals.id, failingIds.length ? failingIds : [-1]);
 
   const [[{ n: openCount }], [{ n: doneCount }], rows] = await Promise.all([
     db.select({ n: count() }).from(withdrawals).where(isNull(withdrawals.resolvedAt)),
     db.select({ n: count() }).from(withdrawals).where(isNotNull(withdrawals.resolvedAt)),
-    db.select().from(withdrawals).where(where).orderBy(view === 'open' ? asc(withdrawals.id) : desc(withdrawals.resolvedAt)).limit(PER_PAGE).offset((page - 1) * PER_PAGE),
+    db.select().from(withdrawals).where(where).orderBy(view === 'done' ? desc(withdrawals.resolvedAt) : asc(withdrawals.id)).limit(PER_PAGE).offset((page - 1) * PER_PAGE),
   ]);
   const orderIds = [...new Set(rows.map((w) => w.orderId).filter((id): id is number => id !== null))];
   const [orderRows, mailRows] = await Promise.all([
     orderIds.length ? db.select({ id: orders.id, number: orders.number, status: orders.status, receivedAt: orders.receivedAt }).from(orders).where(inArray(orders.id, orderIds)) : [],
     rows.length ? db.select().from(withdrawalMails).where(inArray(withdrawalMails.withdrawalId, rows.map((w) => w.id))).orderBy(asc(withdrawalMails.id)) : [],
   ]);
-  const total = view === 'open' ? openCount : doneCount;
+  const total = view === 'open' ? openCount : view === 'done' ? doneCount : failingIds.length;
   const pages = Math.max(1, Math.ceil(total / PER_PAGE));
-  const tab = (key: 'open' | 'done', label: string, n: number) => (
-    <Link href={`/admin/withdrawals${key === 'done' ? '?view=done' : ''}`} aria-current={view === key ? 'page' : undefined} className={cn('rounded-xl px-3.5 py-2 text-sm font-semibold', view === key ? 'bg-ink-900 text-white' : 'bg-white text-ink-800 hover:bg-ink-50')}>
+  const tab = (key: 'open' | 'done' | 'failing', label: string, n: number) => (
+    <Link href={`/admin/withdrawals${key === 'open' ? '' : `?view=${key}`}`} aria-current={view === key ? 'page' : undefined} className={cn('rounded-xl px-3.5 py-2 text-sm font-semibold', view === key ? 'bg-ink-900 text-white' : 'bg-white text-ink-800 hover:bg-ink-50')}>
       {label} <span className="tabular">({n})</span>
     </Link>
   );
-  const href = (p: number) => `/admin/withdrawals?${new URLSearchParams({ ...(view === 'done' ? { view } : {}), page: String(p) })}`;
+  const href = (p: number) => `/admin/withdrawals?${new URLSearchParams({ ...(view !== 'open' ? { view } : {}), page: String(p) })}`;
 
   return (
     <>
@@ -44,9 +47,10 @@ export default async function AdminWithdrawalsPage({ searchParams }: { searchPar
       <div className="mb-5 flex flex-wrap gap-2">
         {tab('open', 'Εκκρεμούν', openCount)}
         {tab('done', 'Διεκπεραιωμένες', doneCount)}
+        {failingIds.length > 0 && tab('failing', 'Δεν στάλθηκαν e-mail', failingIds.length)}
       </div>
       {rows.length === 0 ? (
-        <p className="rounded-2xl border border-line bg-white p-6 text-sm text-ink-600">{view === 'open' ? 'Καμία δήλωση σε εκκρεμότητα.' : 'Καμία διεκπεραιωμένη δήλωση ακόμη.'}</p>
+        <p className="rounded-2xl border border-line bg-white p-6 text-sm text-ink-600">{view === 'open' ? 'Καμία δήλωση σε εκκρεμότητα.' : view === 'done' ? 'Καμία διεκπεραιωμένη δήλωση ακόμη.' : 'Κανένα e-mail υπαναχώρησης δεν απέτυχε τις τελευταίες 30 ημέρες.'}</p>
       ) : (
         <div className="grid gap-4 xl:grid-cols-2">
           {rows.map((w) => (

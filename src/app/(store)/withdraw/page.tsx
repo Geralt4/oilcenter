@@ -24,6 +24,11 @@ export default async function WithdrawPage() {
       <p className="mt-3 text-ink-700">
         Αν αγοράσατε ως καταναλωτής από το ηλεκτρονικό μας κατάστημα, μπορείτε να υπαναχωρήσετε από την αγορά μέσα σε {WITHDRAWAL_WINDOW_DAYS} ημέρες από την παραλαβή, χωρίς να αναφέρετε λόγο. Συμπληρώστε τα στοιχεία, ελέγξτε τα και επιβεβαιώστε: θα λάβετε αμέσως απόδειξη με e-mail. Οι προϋποθέσεις και ο τρόπος επιστροφής των προϊόντων βρίσκονται στη σελίδα <Link href="/returns" className="font-semibold underline">Επιστροφές & υπαναχώρηση</Link>.
       </p>
+      <noscript>
+        <p className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
+          Η φόρμα χρειάζεται JavaScript. Μπορείτε να μας στείλετε τη δήλωση υπαναχώρησης {shop.email ? <>με e-mail στο <a href={`mailto:${shop.email}`} className="font-semibold underline">{shop.email}</a> ή </> : null}τηλεφωνικά στο <span className="tabular font-semibold">{shop.phone}</span>, αναφέροντας τον αριθμό της παραγγελίας.
+        </p>
+      </noscript>
       <div className="mt-7 rounded-3xl border border-line bg-white p-5 shadow-tile sm:p-7">
         <WithdrawalForm source="public_form" shopPhone={shop.phone} shopEmail={shop.email} />
       </div>

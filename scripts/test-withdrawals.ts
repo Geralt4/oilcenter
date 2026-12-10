@@ -47,11 +47,13 @@ async function main() {
 
   const { and, eq } = await import('drizzle-orm');
   const { db } = await import('../src/lib/db');
-  const { adminUsers, orderEvents, orders, withdrawalMails, withdrawals } = await import('../src/lib/db/schema');
+  const { adminUsers, mailOutbox, orderEvents, orders, rateLimits, withdrawalMails, withdrawals } = await import('../src/lib/db/schema');
+  /** the limits are per IP, per typed address and site-wide: each section starts with fresh counters */
+  const resetLimits = () => db.delete(rateLimits);
   const W = await import('../src/lib/withdrawals');
   const { confirmWithdrawal, reviewWithdrawal } = await import('../src/app/(store)/withdraw/actions');
   const { deliverPendingWithdrawalMail, failingWithdrawalMailCount, resendWithdrawalMail } = await import('../src/lib/withdrawal-mail');
-  const { cancelOrder, recordPayment, releaseAbandonedCardOrders } = await import('../src/lib/orders');
+  const { cancelOrder, recordPayment, releaseAbandonedCardOrders, releaseExpiredBankTransferOrders } = await import('../src/lib/orders');
   const { athensEndOfDayAfter, formatAthensDate, parseAthensDate } = await import('../src/lib/utils');
 
   let made = 0;
@@ -148,13 +150,30 @@ async function main() {
   check('…and stores nothing new', (await db.select().from(withdrawals).where(eq(withdrawals.orderId, pending.id))).length === 1);
   await flushAfter();
   check('…and sends nothing twice', (await mailsOf(w1.id)).length === 2);
+  await resetLimits();
   currentIp = '203.0.113.77';
   const flood: boolean[] = [];
-  for (let i = 0; i < 11; i++) flood.push((await declare(fields({ purchaseDescription: `flood ${i}` }))).confirmed.ok);
+  for (let i = 0; i < 11; i++) flood.push((await declare(fields({ email: `flood${i}@example.com`, purchaseDescription: `flood ${i}` }))).confirmed.ok);
   check('10 new declarations per 10 minutes from one address; the 11th is refused and says it was NOT recorded', flood.slice(0, 10).every(Boolean) && flood[10] === false, flood);
   const limitedReplay = await confirmWithdrawal(first.review.ok ? first.review.token : '');
   check('…a replay still answers while limited', limitedReplay.ok && limitedReplay.reference === w1.reference);
   await flushAfter();
+  await resetLimits();
+  const toOne: boolean[] = [];
+  for (let i = 0; i < 6; i++) {
+    currentIp = `198.51.100.${i + 10}`; // a new connection each time: only the address limit can stop it
+    toOne.push((await declare(fields({ email: 'target@example.com', purchaseDescription: `to one address ${i}` }))).confirmed.ok);
+  }
+  check('5 receipts a day to one typed address; the 6th is refused, whatever the connection', toOne.slice(0, 5).every(Boolean) && toOne[5] === false, toOne);
+  await resetLimits();
+  const v6: boolean[] = [];
+  for (let i = 0; i < 11; i++) {
+    currentIp = `2001:db8:1:2::${(i + 1).toString(16)}`; // rotating inside one /64
+    v6.push((await declare(fields({ email: `v6-${i}@example.com`, purchaseDescription: `v6 ${i}` }))).confirmed.ok);
+  }
+  check('IPv6: rotating addresses inside one /64 share the connection limit', v6.slice(0, 10).every(Boolean) && v6[10] === false, v6);
+  await flushAfter();
+  await resetLimits();
   currentIp = '203.0.113.51';
   const expiredConfirm = await confirmWithdrawal(W.signReview(draft, Date.now() - 3 * 60 * 60 * 1000));
   check('an expired, never-stored confirmation asks to confirm again (the form keeps the data)', !expiredConfirm.ok && expiredConfirm.expired === true, expiredConfirm);
@@ -187,6 +206,7 @@ async function main() {
   await flushAfter();
 
   console.log('The hold');
+  await resetLimits();
   const pay = await recordPayment(pending.id, { provider: 'test', ref: 'WD-PAY-1', amountCents: pending.totalCents });
   const paidHeld = await orderNow(pending.id);
   check('a payment landing on a held order is recorded, but the order does not move on', pay === 'held_withdrawal' && paidHeld.paymentStatus === 'paid' && paidHeld.status === 'pending' && paidHeld.paymentFlag === 'review', { pay, status: paidHeld.status, flag: paidHeld.paymentFlag });
@@ -200,11 +220,19 @@ async function main() {
   const { retryCardPayment } = await import('../src/app/(store)/checkout/actions');
   const retry = await retryCardPayment(unpaidHeld.number, unpaidHeld.accessToken);
   check('the buyer cannot start a new card payment on it', !retry.ok && retry.message.includes('υπαναχώρησης'), retry);
+  const heldMailKinds = (await db.select({ kind: mailOutbox.kind }).from(mailOutbox).where(eq(mailOutbox.orderId, pending.id))).map((m) => m.kind);
+  check('…the owner gets the payment alert, the buyer no «thank you» confirmation', heldMailKinds.includes('payment_alert') && !heldMailKinds.includes('order_confirmation'), heldMailKinds);
+  const heldBank = await makeOrder({ status: 'pending', paymentMethod: 'bank_transfer', email: 'bank@example.com', createdAt: new Date(Date.now() - 10 * 86400_000) });
+  await declare(fields({ email: 'bank@example.com', orderNumber: heldBank.number }));
+  await flushAfter();
+  await releaseExpiredBankTransferOrders();
+  check('the bank-transfer expiry does not cancel a held order either', (await orderNow(heldBank.id)).status === 'pending' && (await orderNow(heldBank.id)).withdrawalHold === true);
   const completed = await makeOrder({ status: 'completed', paymentStatus: 'paid', receivedAt: new Date(Date.now() - 3 * 86400_000) });
   const late = await declare(fields({ email: 'buyer@example.com', orderNumber: completed.number }));
   check('a completed (received) order gets the declaration but no hold', late.confirmed.ok && (await orderNow(completed.id)).withdrawalHold === false);
 
   console.log('Admin');
+  await resetLimits();
   const [admin] = await db.select().from(adminUsers);
   await createSession('admin', admin.id, admin.tokenVersion);
   const actions = await import('../src/app/admin/actions');
@@ -254,6 +282,28 @@ async function main() {
   check('resolving the only declaration lifts the hold', resolved?.ok === true && (await orderNow(racing.id)).withdrawalHold === false, resolved);
   check('…and resolving twice says so', (await actions.resolveWithdrawal(null, form({ id: String(wRacing.id), outcome: 'refunded_full' })))?.ok === false);
 
+  // two declarations on one order: the hold lifts only when BOTH are handled
+  await resetLimits();
+  const twice = await makeOrder({ status: 'confirmed', paymentStatus: 'pending', paymentMethod: 'cod', email: 'twice@example.com' });
+  await declare(fields({ email: 'twice@example.com', orderNumber: twice.number }));
+  await declare(fields({ email: 'twice@example.com', orderNumber: twice.number, note: 'δεύτερη φορά' }));
+  await flushAfter();
+  const [d1, d2] = await db.select().from(withdrawals).where(eq(withdrawals.orderId, twice.id)).orderBy(withdrawals.id);
+  await actions.resolveWithdrawal(null, form({ id: String(d1.id), orderId: String(twice.id), outcome: 'duplicate' }));
+  check('two declarations: resolving one leaves the hold', (await orderNow(twice.id)).withdrawalHold === true);
+  const unpaidOutcome = await actions.resolveWithdrawal(null, form({ id: String(d2.id), orderId: String(twice.id), outcome: 'cancelled_unpaid' }));
+  check('…resolving the other («cancelled without payment», no refund pretended) lifts it', unpaidOutcome?.ok === true && (await orderNow(twice.id)).withdrawalHold === false, unpaidOutcome);
+
+  // a wrong match is undone; a declaration made with the order's own link is not
+  const wrongly = await makeOrder({ status: 'confirmed', paymentStatus: 'paid', email: 'wrongly@example.com' });
+  const wrongDecl = await declare(fields({ email: 'wrongly@example.com', orderNumber: wrongly.number }));
+  await flushAfter();
+  const wW = wrongDecl.confirmed.ok ? await byReference(wrongDecl.confirmed.reference) : null;
+  const detached = await actions.detachWithdrawal(null, form({ id: String(wW!.id), orderId: String(wrongly.id) }));
+  check('a number + e-mail match can be detached: unmatched again, hold lifted', detached?.ok === true && (await byReference(wW!.reference)).orderId === null && (await orderNow(wrongly.id)).withdrawalHold === false, detached);
+  const keptLink = await actions.detachWithdrawal(null, form({ id: String(wT!.id), orderId: String(tokenOrder.id) }));
+  check('…one made from the order\'s secret link cannot', keptLink?.ok === false && (await byReference(wT!.reference)).orderId === tokenOrder.id);
+
   // attach: an unmatched declaration tied to an open order holds it
   const openForAttach = await makeOrder({ status: 'confirmed', paymentStatus: 'paid', email: 'attach@example.com' });
   const attachResult = await actions.attachWithdrawal(null, form({ id: String(wU!.id), orderNumber: openForAttach.number.toLowerCase() }));
@@ -261,6 +311,7 @@ async function main() {
   check('…and it cannot be attached twice', (await actions.attachWithdrawal(null, form({ id: String(wU!.id), orderNumber: openForAttach.number })))?.ok === false);
 
   console.log('Mail failures are visible at once and retried');
+  await resetLimits();
   const realFetch = globalThis.fetch;
   process.env.RESEND_API_KEY = 're_test_failing';
   process.env.MAIL_FROM = 'Oil Center <no-reply@oilcenter.gr>';
@@ -276,8 +327,19 @@ async function main() {
   globalThis.fetch = realFetch;
   delete process.env.RESEND_API_KEY;
   delete process.env.MAIL_FROM;
+  const [claimedRow] = await mailsOf(wM!.id);
+  await db.update(withdrawalMails).set({ claimedAt: new Date() }).where(eq(withdrawalMails.id, claimedRow.id));
+  const whileClaimed = await resendWithdrawalMail(wM!.id);
+  const claimedAfter = (await mailsOf(wM!.id)).find((m) => m.id === claimedRow.id)!;
+  check('«Αποστολή ξανά» leaves a mail another sender is working on alone, and says one is still unsent', whileClaimed.sent === 1 && whileClaimed.unsent === 1 && claimedAfter.sentAt === null && claimedAfter.attempts === 1, whileClaimed);
+  await db.update(withdrawalMails).set({ claimedAt: new Date(Date.now() - 11 * 60 * 1000) }).where(eq(withdrawalMails.id, claimedRow.id));
   const resent = await resendWithdrawalMail(wM!.id);
-  check('«Αποστολή ξανά» sends them now', resent === 2 && (await mailsOf(wM!.id)).every((m) => m.sentAt !== null), resent);
+  check('…a stale claim is taken over and sent', resent.sent === 1 && resent.unsent === 0 && (await mailsOf(wM!.id)).every((m) => m.sentAt !== null), resent);
+  const failedAt = new Date(Date.now() - 40 * 86400_000);
+  const [oldFail] = await db.insert(withdrawalMails).values({ withdrawalId: wM!.id, kind: 'shop_notice', toEmail: null, attempts: 27, givenUpAt: failedAt, createdAt: failedAt, lastError: 'old' }).returning();
+  const failingBefore = await failingWithdrawalMailCount();
+  check('a failure older than 30 days no longer keeps the dashboard red', failingBefore === 0, failingBefore);
+  await db.delete(withdrawalMails).where(eq(withdrawalMails.id, oldFail.id));
 
   console.log('The 14 days');
   const recv = parseAthensDate('2026-12-01', 'start')!;
@@ -285,6 +347,13 @@ async function main() {
   check('received 1 December → the period ends at the end of 15 December, Athens time', formatAthensDate(deadline) === '2026-12-15' && formatAthensDate(new Date(deadline.getTime() + 1)) === '2026-12-16', deadline.toISOString());
   const dst = athensEndOfDayAfter(parseAthensDate('2026-03-20', 'start')!, 14);
   check('…across the spring clock change too (20 March → 3 April)', formatAthensDate(dst) === '2026-04-03' && formatAthensDate(new Date(dst.getTime() + 1)) === '2026-04-04', dst.toISOString());
+  const satEnd = W.withdrawalDeadline(parseAthensDate('2026-12-12', 'start')!)!;
+  check('a 14th day on Saturday 26 December (also a holiday) moves to Monday 28 December', formatAthensDate(satEnd) === '2026-12-28', formatAthensDate(satEnd));
+  const easterEnd = W.withdrawalDeadline(parseAthensDate('2026-03-29', 'start')!)!;
+  check('…Orthodox Easter Sunday 12 April and Easter Monday move it to Tuesday 14 April', formatAthensDate(easterEnd) === '2026-04-14', formatAthensDate(easterEnd));
+  check('Greek movable holidays 2026: Clean Monday 23/2, Good Friday 10/4, Whit Monday 1/6; an ordinary Tuesday is a working day', ['2026-02-23', '2026-04-10', '2026-06-01'].every(W.isGreekNonWorkingDay) && !W.isGreekNonWorkingDay('2026-12-15'));
+  const { formatDateTimeSeconds } = await import('../src/lib/utils');
+  check('receipt times carry the UTC offset (the repeated October hour is unambiguous)', formatDateTimeSeconds(new Date('2026-10-25T00:30:00Z')) !== formatDateTimeSeconds(new Date('2026-10-25T01:30:00Z')) && formatDateTimeSeconds(new Date('2026-10-25T00:30:00Z')).includes('GMT+03:00'));
   const recvOrder = { receivedAt: recv, status: 'completed' as const };
   check('inside on the last evening, outside the next morning', W.windowStatus(parseAthensDate('2026-12-15', 'end')!, recvOrder) === 'inside' && W.windowStatus(parseAthensDate('2026-12-16', 'start')!, recvOrder) === 'outside');
   check('an order not yet received: «before receipt», never «late»', W.windowStatus(new Date(), { receivedAt: null, status: 'confirmed' }) === 'before_receipt');

@@ -36,7 +36,7 @@ export function resendWithoutSender(): boolean {
  */
 export type MailLine = { done: boolean; detail: string };
 export function mailDashboardLines(shopAddress: boolean): { notify: MailLine; send: MailLine } {
-  const sends = resendConfigured() || Boolean(process.env.SMTP_HOST);
+  const sends = resendConfigured() || Boolean(process.env.SMTP_HOST?.trim());
   const testSender = sends && resendWithoutSender();
   const sendLine: MailLine = !sends
     ? { done: false, detail: 'Δεν έχει ρυθμιστεί: τα e-mail γράφονται σε αρχεία αντί να στέλνονται. Ρυθμίζεται από τον προγραμματιστή (.env).' }
@@ -60,6 +60,18 @@ export function checkProductionWarnings(): string[] {
   // The ordersEnabled setting lives in the database and the owner can flip it without a restart, so only the deployment flag counts here.
   if (commerceEnabled() && resendWithoutSender()) {
     warnings.push("MAIL_FROM is not set while mail goes through Resend (RESEND_API_KEY) and commerce is on — mail is sent from Resend's test address, which delivers only to the Resend account's own mailbox, so customers get no order or payment e-mails. Set MAIL_FROM to a sender on a domain verified in Resend (e.g. Oil Center <no-reply@oilcenter.gr>).");
+  }
+  // Commerce off on a public site: no new orders, but buyers of earlier ones can still withdraw (/withdraw stays open) and are
+  // owed a receipt. Not fatal (a catalogue site with no orders must keep running); said at every boot.
+  const site = process.env.SITE_URL?.trim();
+  let host = '';
+  try {
+    host = site ? new URL(site).hostname : '';
+  } catch {
+    host = '';
+  }
+  if (!commerceEnabled() && host && !isLocalHost(host) && !resendConfigured() && !process.env.SMTP_HOST?.trim()) {
+    warnings.push('No mail service is configured (RESEND_API_KEY or SMTP_HOST) on a public site. Commerce is off, but buyers of earlier orders can still withdraw at /withdraw and are owed an e-mail receipt. Configure Resend (with MAIL_FROM) or SMTP.');
   }
   // the pre-launch curtain (proxy.ts) also locks /withdraw: buyers could not withdraw online from what they bought
   if (commerceEnabled() && process.env.SITE_PASSWORD?.trim()) {
@@ -97,9 +109,10 @@ export function checkProductionConfig(): string[] {
     }
   }
 
-  // The withdrawal function owes the buyer a receipt by e-mail at once (lib/withdrawals.ts), whatever COMMERCE_ENABLED says,
-  // so a public site must really send mail: the file fallback of email.ts would «send» it into a folder nobody reads.
-  if (siteHost && !isLocalHost(siteHost)) {
+  // With commerce on, buyers get order mail and the withdrawal function owes them a receipt at once (lib/withdrawals.ts), so a
+  // public site must really send mail: the file fallback of email.ts would «send» it into a folder nobody reads. With commerce
+  // off it is only a warning (checkProductionWarnings): a catalogue site with no orders must not be kept down by its mail.
+  if (siteHost && !isLocalHost(siteHost) && commerceEnabled()) {
     if (!resendConfigured() && !process.env.SMTP_HOST?.trim()) {
       problems.push('No mail service is configured (RESEND_API_KEY or SMTP_HOST) on a public site — withdrawal receipts and order e-mails would only be written to files. Configure Resend (RESEND_API_KEY + MAIL_FROM) or SMTP.');
     } else if (resendWithoutSender()) {

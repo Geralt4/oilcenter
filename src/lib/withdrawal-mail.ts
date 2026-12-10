@@ -109,7 +109,14 @@ export async function deliverPendingWithdrawalMail(filter: { withdrawalId?: numb
       .orderBy(withdrawalMails.id)
       .limit(50);
     let sent = 0;
-    for (const p of pending) if (await deliverRow(p.id)) sent++;
+    for (const p of pending) {
+      // one row's database hiccup (SQLITE_BUSY after the send) must not stop the rest of the batch; its claim expires and it is retried
+      try {
+        if (await deliverRow(p.id)) sent++;
+      } catch (err) {
+        console.error(`[withdrawal-mail] mail ${p.id} failed`, err instanceof Error ? err.message : err);
+      }
+    }
     return sent;
   } catch (err) {
     console.error('[withdrawal-mail] delivery failed', err instanceof Error ? err.message : err);
@@ -117,20 +124,38 @@ export async function deliverPendingWithdrawalMail(filter: { withdrawalId?: numb
   }
 }
 
-/** «Αποστολή ξανά»: the unsent mails of a declaration are due again now (also the given-up ones, with a fresh count). */
-export async function resendWithdrawalMail(withdrawalId: number): Promise<number> {
+/**
+ * «Αποστολή ξανά»: the unsent mails of a declaration are due again now (also the given-up ones, with a fresh count). A row a
+ * sender is working on right now (claimed less than CLAIM_TTL_MS ago) is left to it. Returns what went out and what is still unsent.
+ */
+export async function resendWithdrawalMail(withdrawalId: number): Promise<{ sent: number; unsent: number }> {
+  const staleClaim = new Date(Date.now() - CLAIM_TTL_MS);
   await db
     .update(withdrawalMails)
-    .set({ givenUpAt: null, attempts: 0, nextAttemptAt: null })
-    .where(and(eq(withdrawalMails.withdrawalId, withdrawalId), isNull(withdrawalMails.sentAt)));
-  return deliverPendingWithdrawalMail({ withdrawalId });
+    .set({ givenUpAt: null, attempts: 0, nextAttemptAt: null, claimedAt: null })
+    .where(and(eq(withdrawalMails.withdrawalId, withdrawalId), isNull(withdrawalMails.sentAt), or(isNull(withdrawalMails.claimedAt), lt(withdrawalMails.claimedAt, staleClaim))));
+  const sent = await deliverPendingWithdrawalMail({ withdrawalId });
+  const [left] = await db.select({ n: count() }).from(withdrawalMails).where(and(eq(withdrawalMails.withdrawalId, withdrawalId), isNull(withdrawalMails.sentAt)));
+  return { sent, unsent: left?.n ?? 0 };
 }
 
-/** Withdrawal mails not sent after at least one try (or given up): shown at once on the dashboard and the list. */
+/** How far back the dashboard looks for failed withdrawal mails (like the payment mails): an old failure does not stay red forever. */
+export const FAILING_WINDOW_DAYS = 30;
+const failingWhere = () =>
+  and(
+    isNull(withdrawalMails.sentAt),
+    or(gte(withdrawalMails.attempts, 1), isNotNull(withdrawalMails.givenUpAt)),
+    gte(withdrawalMails.createdAt, new Date(Date.now() - FAILING_WINDOW_DAYS * 24 * 60 * 60 * 1000)),
+  );
+
+/** Withdrawal mails not sent after at least one try (or given up), from the last 30 days: shown at once on the dashboard and the list. */
 export async function failingWithdrawalMailCount(): Promise<number> {
-  const [row] = await db
-    .select({ n: count() })
-    .from(withdrawalMails)
-    .where(and(isNull(withdrawalMails.sentAt), or(gte(withdrawalMails.attempts, 1), isNotNull(withdrawalMails.givenUpAt))));
+  const [row] = await db.select({ n: count() }).from(withdrawalMails).where(failingWhere());
   return row?.n ?? 0;
+}
+
+/** The declarations behind those failing mails (the «Δεν στάλθηκαν» view of the list, open or resolved). */
+export async function withdrawalIdsWithFailingMail(): Promise<number[]> {
+  const rows = await db.selectDistinct({ id: withdrawalMails.withdrawalId }).from(withdrawalMails).where(failingWhere());
+  return rows.map((r) => r.id);
 }

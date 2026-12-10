@@ -33,7 +33,7 @@ import { invalidateSkroutzFeed } from '@/lib/skroutz-feed-cache';
 import { claimUpload, finishUpload, moveClaimed, readStagedText, releaseUpload } from '@/lib/uploads';
 import { formatAthensDate, formatDate, normalizeText, parseAthensDate, parsePriceToCents, parseVolumeMl, slugify } from '@/lib/utils';
 import { resendWithdrawalMail } from '@/lib/withdrawal-mail';
-import { attachWithdrawal as attachWithdrawalToOrder, OUTCOME_LABELS, resolveWithdrawal as resolveWithdrawalRecord } from '@/lib/withdrawals';
+import { attachWithdrawal as attachWithdrawalToOrder, detachWithdrawal as detachWithdrawalFromOrder, OUTCOME_LABELS, resolveWithdrawal as resolveWithdrawalRecord } from '@/lib/withdrawals';
 
 /* Every action below starts with requireAdmin(): page-level protection alone would not cover direct action calls. */
 
@@ -357,7 +357,8 @@ export async function updateOrder(_prev: AdminFormState, fd: FormData): Promise<
   if (fd.has('receivedAt')) {
     const askedDay = str(fd, 'receivedAt');
     const loadedRaw = str(fd, 'loadedReceivedAt');
-    const loadedMs = loadedRaw ? Number(loadedRaw) : null;
+    const loadedMs = loadedRaw && Number.isFinite(Number(loadedRaw)) ? Number(loadedRaw) : null;
+    if (loadedRaw && loadedMs === null) return { ok: false, message: staleMessage };
     const loadedDay = fd.has('loadedReceivedAt') ? (loadedMs ? formatAthensDate(new Date(loadedMs)) : '') : formatAthensDate(order.receivedAt);
     if (askedDay !== loadedDay) {
       const value = askedDay ? parseAthensDate(askedDay, 'start') : null;
@@ -556,11 +557,22 @@ export async function attachWithdrawal(_prev: AdminFormState, fd: FormData): Pro
   return result;
 }
 
-/** «Αποστολή ξανά»: the unsent mails of a declaration (receipt, notices), after the mail service is fixed. */
-export async function resendWithdrawalMails(fd: FormData): Promise<void> {
+/** «Αποστολή ξανά»: the unsent mails of a declaration (receipt, notices), after the mail service is fixed. Says what happened. */
+export async function resendWithdrawalMails(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
   await requireAdmin();
-  await resendWithdrawalMail(int(fd, 'id'));
+  const { sent, unsent } = await resendWithdrawalMail(int(fd, 'id'));
   revalidateWithdrawal(int(fd, 'orderId') || null);
+  if (unsent === 0) return { ok: true, message: sent === 1 ? 'Στάλθηκε.' : `Στάλθηκαν ${sent}.` };
+  return { ok: false, message: `${sent ? `Στάλθηκαν ${sent}, ` : ''}${unsent === 1 ? 'ένα δεν στάλθηκε' : `${unsent} δεν στάλθηκαν`} ακόμη: δείτε τον λόγο στη δήλωση (π.χ. λάθος διεύθυνση, ή η υπηρεσία e-mail δεν απαντά).` };
+}
+
+/** A wrong attachment is undone (the declaration becomes unmatched again). */
+export async function detachWithdrawal(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const admin = await requireAdmin();
+  const orderId = int(fd, 'orderId') || null;
+  const result = await detachWithdrawalFromOrder(int(fd, 'id'), admin.name || admin.email);
+  revalidateWithdrawal(orderId);
+  return result;
 }
 
 /** A paid payment that matched no order has been dealt with (refunded in the gateway, order created by hand, …). */

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { attachWithdrawal, resendWithdrawalMails, resolveWithdrawal } from '@/app/admin/actions';
+import { attachWithdrawal, detachWithdrawal, resendWithdrawalMails, resolveWithdrawal } from '@/app/admin/actions';
 import { AdminForm } from '@/components/admin/admin-form';
 import { Field } from '@/components/admin/ui';
 import type { Order, Withdrawal, WithdrawalMail, WithdrawalOutcome } from '@/lib/db/schema';
@@ -41,7 +41,7 @@ export function WithdrawalCard({ withdrawal: w, order, mails, showOrderLink = tr
         {row('Ονοματεπώνυμο', w.fullName)}
         {row('E-mail', <a href={`mailto:${w.email}`} className="text-petrol-500 hover:underline">{w.email}</a>)}
         {row('Παραγγελία', order ? (showOrderLink ? <Link href={`/admin/orders/${order.id}`} className="tabular font-semibold text-petrol-500 hover:underline">{order.number}</Link> : <span className="tabular">{order.number}</span>) : <span className="font-semibold text-amber-900">χωρίς αντιστοίχιση{w.orderNumberGiven ? ` (έγραψε «${w.orderNumberGiven}»)` : ''}</span>)}
-        {row('Ταυτοποίηση', VERIFICATION_LABELS[w.verification])}
+        {row('Ταυτοποίηση', order && w.verification === 'none' ? 'αντιστοιχίστηκε από τη διαχείριση' : w.verification === 'number_email' ? `${VERIFICATION_LABELS.number_email} (δεν αποδεικνύει ότι τη δήλωσε ο ίδιος ο αγοραστής)` : VERIFICATION_LABELS[w.verification])}
         {w.purchaseDescription && row('Περιγραφή', w.purchaseDescription)}
         {w.note && row('Σχόλιο', <span className="whitespace-pre-line">{w.note}</span>)}
         {row('14 ημέρες', <>{WINDOW_LABELS[period]}{deadline ? <span className="text-ink-500"> · προθεσμία έως {formatDateTime(deadline)}</span> : null}</>)}
@@ -59,11 +59,18 @@ export function WithdrawalCard({ withdrawal: w, order, mails, showOrderLink = tr
       </dl>
 
       {failing.length > 0 && (
-        <form action={resendWithdrawalMails} className="mt-3">
+        <AdminForm action={resendWithdrawalMails} submitLabel="Αποστολή ξανά" variant="dark" size="sm" className="mt-3">
           <input type="hidden" name="id" value={w.id} />
           <input type="hidden" name="orderId" value={order?.id ?? ''} />
-          <button type="submit" className="cursor-pointer rounded-xl bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800">Αποστολή ξανά</button>
-        </form>
+        </AdminForm>
+      )}
+
+      {order && (w.verification === 'none' || w.verification === 'number_email') && (
+        <AdminForm action={detachWithdrawal} submitLabel="Αποσύνδεση από την παραγγελία" variant="outline" size="sm" className="mt-3">
+          <input type="hidden" name="id" value={w.id} />
+          <input type="hidden" name="orderId" value={order.id} />
+          <p className="text-xs text-ink-600">Αν η δήλωση αντιστοιχίστηκε σε λάθος παραγγελία. Η αναμονή της παραγγελίας λήγει αν δεν υπάρχει άλλη δήλωση.</p>
+        </AdminForm>
       )}
 
       {!order && (

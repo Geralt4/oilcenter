@@ -149,7 +149,8 @@ export function WithdrawalForm({ source, token = null, initial, lockOrderNumber 
 
   const err = (name: keyof WithdrawalFields) => errors[name] && <p className="mt-1.5 text-sm font-medium text-red-600">{errors[name]}</p>;
   return (
-    <form onSubmit={review} noValidate className="grid gap-4 sm:grid-cols-2">
+    // method="post": should the page ever be used before its script loads, the name and e-mail must not end up in a URL
+    <form onSubmit={review} method="post" noValidate className="grid gap-4 sm:grid-cols-2">
       {notice && <div className="sm:col-span-2">{notice}</div>}
       <div>
         <label htmlFor="w-name" className="label">Ονοματεπώνυμο</label>

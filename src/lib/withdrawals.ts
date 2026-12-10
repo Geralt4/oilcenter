@@ -6,7 +6,7 @@ import { db } from '@/lib/db';
 import { orderEvents, orders, withdrawalMails, withdrawals, type Order, type OrderStatus, type WithdrawalOutcome, type WithdrawalVerification } from '@/lib/db/schema';
 import type { Executor } from '@/lib/payments/attempts';
 import { safeEqual } from '@/lib/secure-compare';
-import { athensEndOfDayAfter } from '@/lib/utils';
+import { athensEndOfDayAfter, formatAthensDate } from '@/lib/utils';
 import { WITHDRAWAL_WINDOW_DAYS } from '@/lib/withdrawal-labels';
 
 /*
@@ -33,9 +33,11 @@ export const VERIFICATION_LABELS: Record<WithdrawalVerification, string> = {
 export const OUTCOME_LABELS: Record<WithdrawalOutcome, string> = {
   refunded_full: 'Επιστράφηκαν όλα τα χρήματα',
   refunded_partial: 'Επιστράφηκε μέρος των χρημάτων',
+  cancelled_unpaid: 'Ακυρώθηκε χωρίς πληρωμή (δεν υπήρχε κάτι να επιστραφεί)',
   not_eligible: 'Δεν ισχύει δικαίωμα υπαναχώρησης',
   withdrawn_by_customer: 'Ο πελάτης την ανακάλεσε',
   duplicate: 'Διπλή δήλωση',
+  invalid: 'Άκυρη ή ανεπιθύμητη (spam)',
 };
 
 // ─── Input ───────────────────────────────────────────────────────────────────
@@ -68,15 +70,6 @@ export type WithdrawalDraft = z.output<typeof WithdrawalInputSchema> & {
   /** the order page's secret link, only when the buyer opened the page with it (it is already in their address bar) */
   token: string | null;
 };
-
-/** The fields of a form submission, read the same way everywhere (missing = empty). */
-export function readWithdrawalFields(fd: FormData) {
-  const field = (name: string) => {
-    const v = fd.get(name);
-    return typeof v === 'string' ? v : '';
-  };
-  return { fullName: field('fullName'), email: field('email'), orderNumber: field('orderNumber'), purchaseDescription: field('purchaseDescription'), note: field('note') };
-}
 
 // ─── The signed review step ──────────────────────────────────────────────────
 const REVIEW_TTL_MS = 2 * 60 * 60 * 1000;
@@ -181,6 +174,12 @@ export async function setHoldIfOpen(orderId: number, exec: Executor): Promise<bo
     actor: 'system',
   });
   return true;
+}
+
+/** Read fresh, after a payment was settled: the declaration (and the webhook) may have landed after the order was loaded. */
+export async function onWithdrawalHold(orderId: number): Promise<boolean> {
+  const [row] = await db.select({ hold: orders.withdrawalHold }).from(orders).where(eq(orders.id, orderId));
+  return Boolean(row?.hold);
 }
 
 /** Lifts the hold once NO unresolved declaration is left on the order. */
@@ -304,10 +303,57 @@ export async function attachWithdrawal(id: number, orderNumber: string, actor: s
   });
 }
 
+/** Undoes a wrong attachment (a mistyped number): the declaration is unmatched again and the order's hold lifts if nothing else holds it. */
+export async function detachWithdrawal(id: number, actor: string): Promise<{ ok: boolean; message: string }> {
+  return db.transaction(async (tx) => {
+    const [w] = await tx.select().from(withdrawals).where(eq(withdrawals.id, id));
+    if (!w || w.orderId === null) return { ok: false, message: 'Η δήλωση δεν είναι αντιστοιχισμένη σε παραγγελία.' };
+    // a declaration the buyer made from the order's link or account is proof, not a guess: it stays
+    if (w.verification === 'token' || w.verification === 'account') return { ok: false, message: 'Η δήλωση έγινε από τον σύνδεσμο ή τον λογαριασμό της παραγγελίας και δεν αποσυνδέεται.' };
+    await tx.update(withdrawals).set({ orderId: null, verification: 'none' }).where(eq(withdrawals.id, id));
+    await tx.insert(orderEvents).values({ orderId: w.orderId, type: 'withdrawal', message: `Η δήλωση υπαναχώρησης ${w.reference} αποσυνδέθηκε από αυτή την παραγγελία (λάθος αντιστοίχιση).`, actor });
+    await releaseHoldIfResolved(w.orderId, tx);
+    return { ok: true, message: `Η δήλωση ${w.reference} αποσυνδέθηκε.` };
+  });
+}
+
 // ─── The 14 days ─────────────────────────────────────────────────────────────
-/** End of the withdrawal period: the last moment of the 14th calendar day after receipt, Athens time. Null when receipt is not known. */
+/** Orthodox Easter Sunday (Meeus' Julian algorithm, +13 days to the Gregorian calendar: valid 1900–2099), as UTC midnight. */
+function orthodoxEaster(year: number): Date {
+  const a = year % 4;
+  const b = year % 7;
+  const c = year % 19;
+  const d = (19 * c + 15) % 30;
+  const e = (2 * a + 4 * b - d + 34) % 7;
+  const month = Math.floor((d + e + 114) / 31);
+  const day = ((d + e + 114) % 31) + 1;
+  return new Date(Date.UTC(year, month - 1, day + 13));
+}
+
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
+
+/** Saturday, Sunday or a nationwide Greek public holiday (fixed dates, and Clean Monday, Good Friday, Easter Monday, Whit Monday). */
+export function isGreekNonWorkingDay(isoDay: string): boolean {
+  const [y, m, d] = isoDay.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  const weekday = date.getUTCDay();
+  if (weekday === 0 || weekday === 6) return true;
+  if (['01-01', '01-06', '03-25', '05-01', '08-15', '10-28', '12-25', '12-26'].includes(isoDay.slice(5))) return true;
+  const easter = orthodoxEaster(y).getTime();
+  const DAY = 86_400_000;
+  return [-48, -2, 1, 50].some((offset) => ymd(new Date(easter + offset * DAY)) === isoDay);
+}
+
+/**
+ * End of the withdrawal period: the last moment of the 14th calendar day after receipt, Athens time, moved to the end of the
+ * next working day when that day is a Saturday, Sunday or public holiday (Regulation 1182/71 Art. 3(4), which recital 41 of
+ * Directive 2011/83/EU applies to this period). Null when receipt is not known. Information for the owner, never a refusal.
+ */
 export function withdrawalDeadline(receivedAt: Date | null): Date | null {
-  return receivedAt ? athensEndOfDayAfter(receivedAt, WITHDRAWAL_WINDOW_DAYS) : null;
+  if (!receivedAt) return null;
+  let end = athensEndOfDayAfter(receivedAt, WITHDRAWAL_WINDOW_DAYS);
+  for (let i = 0; i < 10 && isGreekNonWorkingDay(formatAthensDate(end)); i++) end = athensEndOfDayAfter(end, 1);
+  return end;
 }
 
 export type WindowStatus = 'inside' | 'outside' | 'before_receipt' | 'unknown';

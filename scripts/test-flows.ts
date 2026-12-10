@@ -741,12 +741,6 @@ async function main() {
       check('/returns is public and starts with the same notice', returnsPage.status === 200 && returnsPage.text.includes(notOpen) && returnsPage.text.indexOf(notOpen) < returnsPage.text.indexOf('Δικαίωμα υπαναχώρησης 14 ημερών'), returnsPage.status);
       const noRealHome = await read('/');
       check('…and before any real order the footer has no withdrawal link (nothing to withdraw from)', !noRealHome.text.includes('href="/withdraw"'));
-      for (const id of realIds) await db.update(orders).set({ isTest: false }).where(eq(orders.id, id));
-      const closedNow = 'Οι online παραγγελίες είναι προσωρινά κλειστές.';
-      const returnsAfter = await read('/returns');
-      check('once a real order exists, /returns says ordering is temporarily closed and the terms bind past purchases', realIds.length > 0 && returnsAfter.text.includes(closedNow) && !returnsAfter.text.includes(notOpen), realIds.length);
-      const realHome = await read('/');
-      check('…and the footer links to the withdrawal page, whatever COMMERCE_ENABLED says', realHome.text.includes('href="/withdraw"'));
 
       // the withdrawal function stays open whatever COMMERCE_ENABLED says (lib/withdrawals.ts)
       const withdrawPage = await read('/withdraw');
@@ -790,6 +784,17 @@ async function main() {
       check('the privacy policy keeps the catalogue text: no order processing, no courier, no card provider', privacy.status === 200 && !privacy.text.includes('Εκτέλεση και παράδοση της παραγγελίας') && !privacy.text.includes('Στον πάροχο ηλεκτρονικών πληρωμών'));
       const cookies = await read('/cookies');
       check('the cookie policy lists no cart and no customer cookie', cookies.status === 200 && !cookies.text.includes('oilcenter-cart') && !cookies.text.includes('oc_customer'));
+
+      for (const id of realIds) await db.update(orders).set({ isTest: false }).where(eq(orders.id, id));
+      const closedNow = 'Οι online παραγγελίες είναι προσωρινά κλειστές.';
+      const returnsAfter = await read('/returns');
+      check('once a real order exists, /returns says ordering is temporarily closed and the terms bind past purchases', realIds.length > 0 && returnsAfter.text.includes(closedNow) && !returnsAfter.text.includes(notOpen), realIds.length);
+      const realHome = await read('/');
+      check('…and the footer links to the withdrawal page, whatever COMMERCE_ENABLED says', realHome.text.includes('href="/withdraw"'));
+      const termsAfter = await read('/terms');
+      check('…the terms keep the ordering clauses for those purchases, with the link to /withdraw', termsAfter.text.includes(closedNow) && termsAfter.text.includes('Πληρωμή, αποστολή, επιστροφές') && termsAfter.text.includes('href="/withdraw"'));
+      const privacyAfter = await read('/privacy');
+      check('…and the privacy policy describes the order data it still holds', privacyAfter.text.includes('Εκτέλεση και παράδοση της παραγγελίας'));
 
       // the launch sign-up form is shown on the home page while ordering is closed; it must also be accepted
       const visitor = await browser.newContext();

@@ -466,7 +466,7 @@ export const orderEvents = sqliteTable(
 // ─── Withdrawals (right of withdrawal, Art. 3za Law 2251/1994 / Art. 11a Directive 2011/83/EU) ─────────────
 /** how the declaration was tied to an order: the order page link, the buyer's account, order number + e-mail, or not at all */
 export type WithdrawalVerification = 'token' | 'account' | 'number_email' | 'none';
-export type WithdrawalOutcome = 'refunded_full' | 'refunded_partial' | 'not_eligible' | 'withdrawn_by_customer' | 'duplicate';
+export type WithdrawalOutcome = 'refunded_full' | 'refunded_partial' | 'cancelled_unpaid' | 'not_eligible' | 'withdrawn_by_customer' | 'duplicate' | 'invalid';
 
 /**
  * A withdrawal declaration, stored exactly as the buyer confirmed it. A legal record: never deleted with its order
