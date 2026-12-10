@@ -4,12 +4,17 @@ import { notFound } from 'next/navigation';
 import { CategoryIcon } from '@/components/category-icon';
 import { ProductListing } from '@/components/store/product-listing';
 import { buttonClass } from '@/components/ui/button';
-import { getCategoryBySlug } from '@/lib/catalog';
+import { getBrandBySlug, getCategoryBySlug } from '@/lib/catalog';
 import type { RawSearchParams } from '@/lib/listing-params';
 import { getSettings } from '@/lib/settings.server';
 import { telHref } from '@/lib/utils';
 
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<RawSearchParams> };
+
+const accelerateLinkLabels = new Map([
+  ['lipantika-epivatikon', 'Λιπαντικά accelerate για επιβατικά'],
+  ['atf-cvt-dct', 'Δείτε τη σειρά λιπαντικών accelerate'],
+]);
 
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
@@ -37,6 +42,9 @@ export default async function CategoryPage({ params, searchParams }: Props) {
   const parent = trail.length > 1 ? trail[trail.length - 2] : null;
   // on a leaf, show its siblings so the visitor can hop sideways
   const chips = node.children.length > 0 ? node.children : (parent?.children ?? []);
+  const accelerateLinkLabel = accelerateLinkLabels.get(node.slug);
+  const showAccelerateLink = accelerateLinkLabel && node.productCount > 0 && Object.keys(sp).length === 0
+    && await getBrandBySlug('accelerate');
 
   return (
     <ProductListing
@@ -64,6 +72,11 @@ export default async function CategoryPage({ params, searchParams }: Props) {
         )
       }
     >
+      {showAccelerateLink && (
+        <p className="prose-oc mt-4">
+          <Link href="/brand/accelerate">{accelerateLinkLabel}</Link>
+        </p>
+      )}
       {chips.filter((c) => c.productCount > 0).length > 1 && (
         <ul className="no-scrollbar -mx-4 mt-6 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
           {chips
