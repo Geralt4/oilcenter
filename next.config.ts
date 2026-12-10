@@ -82,7 +82,7 @@ const nextConfig: NextConfig = {
       { source: '/parts.html', destination: '/products', permanent: true },
       {
         source: '/catalogs/accelerate_Produktrange_.pdf',
-        destination: 'https://www.accelerate-lubricants.de/wp-content/uploads/2020/09/accelerate_produktrange_product_range_rev_08_2020_.pdf',
+        destination: '/brand/accelerate',
         statusCode: 301,
       },
       ...brandPages.map((b) => ({ source: `/${b}.html`, destination: `/brand/${b}`, permanent: true })),
