@@ -1,4 +1,5 @@
 import type { MetadataRoute } from 'next';
+import { notFound } from 'next/navigation';
 import { eq } from 'drizzle-orm';
 import { getBrands, getCategoryTree, getViscosities, type CategoryNode } from '@/lib/catalog';
 import { db } from '@/lib/db';
@@ -10,7 +11,8 @@ export const dynamic = 'force-dynamic';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const settings = await getSettings();
-  if (settings.storefront.demoMode) return [];
+  // demo mode: no sitemap at all (a 404, not an empty <urlset>, which the sitemap schema does not allow); robots.ts lists none then either
+  if (settings.storefront.demoMode) notFound();
 
   const base = siteUrl();
   const [tree, brands, viscosities, productRows] = await Promise.all([getCategoryTree(), getBrands(), getViscosities(), db.select({ id: products.id, slug: products.slug, updatedAt: products.updatedAt }).from(products).where(eq(products.isActive, true))]);
