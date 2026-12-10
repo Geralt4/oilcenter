@@ -7,20 +7,22 @@ import { AdminNav } from '@/components/admin/admin-nav';
 import { Logo } from '@/components/logo';
 import { requireAdmin } from '@/lib/auth/session';
 import { db } from '@/lib/db';
-import { contactMessages, orders, unmatchedPayments, variants } from '@/lib/db/schema';
+import { contactMessages, orders, unmatchedPayments, variants, withdrawals } from '@/lib/db/schema';
 
 export const metadata: Metadata = { title: { default: 'Διαχείριση', template: '%s · Διαχείριση Oil Center' }, robots: { index: false, follow: false } };
 export const dynamic = 'force-dynamic';
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const admin = await requireAdmin();
-  const [[openOrders], [unverified], [unread], [flaggedOrders], [unmatched]] = await Promise.all([
+  const [[openOrders], [unverified], [unread], [flaggedOrders], [unmatched], [openWithdrawals]] = await Promise.all([
     db.select({ n: count() }).from(orders).where(inArray(orders.status, ['pending', 'confirmed', 'processing'])),
     db.select({ n: count() }).from(variants).where(and(eq(variants.priceVerified, false), eq(variants.isActive, true))),
     db.select({ n: count() }).from(contactMessages).where(eq(contactMessages.isRead, false)),
     // payment problems waiting for the owner: orders flagged for review + paid payments that matched no order
     db.select({ n: count() }).from(orders).where(eq(orders.paymentFlag, 'review')),
     db.select({ n: count() }).from(unmatchedPayments).where(isNull(unmatchedPayments.resolvedAt)),
+    // withdrawal declarations not yet handled (the 14 days for the refund run from each one)
+    db.select({ n: count() }).from(withdrawals).where(isNull(withdrawals.resolvedAt)),
   ]);
 
   return (
@@ -34,7 +36,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         */}
         <div className="flex items-center gap-2 lg:min-h-0 lg:flex-col lg:items-stretch lg:gap-6 lg:overflow-y-auto">
           <div className="lg:order-2">
-            <AdminNav badges={{ orders: openOrders.n, prices: unverified.n, messages: unread.n, attention: flaggedOrders.n + unmatched.n }} />
+            <AdminNav badges={{ orders: openOrders.n, withdrawals: openWithdrawals.n, prices: unverified.n, messages: unread.n, attention: flaggedOrders.n + unmatched.n }} />
           </div>
           <Link href="/admin" className="lg:order-1 lg:px-2 lg:pt-2"><Logo tone="light" /></Link>
         </div>

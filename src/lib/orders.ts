@@ -262,7 +262,9 @@ export type PaymentOutcome =
   /** a second, different payment for an order that is already paid (two open checkouts both paid) */
   | 'duplicate_payment'
   /** a problem the owner was already told about for this checkout (the browser return and the webhook both report it) */
-  | 'already_flagged';
+  | 'already_flagged'
+  /** paid while the order is on hold for a withdrawal declaration: recorded and flagged, the order does not move on */
+  | 'held_withdrawal';
 
 /** Puts the order on the owner's «χρειάζεται έλεγχο» list (dashboard, order list); cleared by hand once it has been dealt with. */
 export async function flagForReview(orderId: number, exec: Executor = db): Promise<void> {
@@ -322,7 +324,8 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
             'system',
             tx,
           );
-          return refunded ? 'paid_after_refund' : 'paid_after_manual';
+          // on hold for a withdrawal: no order confirmation goes out (held_withdrawal sends the owner's alert only)
+          return refunded ? 'paid_after_refund' : order.withdrawalHold ? 'held_withdrawal' : 'paid_after_manual';
         }
         if (!(await claimAttemptStatus(orderId, info.provider, info.attemptRef!, 'paid', info.ref, ['created', 'processing', 'failed'], tx))) return 'already_flagged';
         await flagForReview(orderId, tx);
@@ -364,10 +367,11 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
           paidAt: new Date(),
           paymentProvider: info.provider,
           paymentTransactionId: info.ref,
-          status: sql`CASE WHEN ${orders.status} = 'pending' THEN 'confirmed' ELSE ${orders.status} END`,
+          // an order on hold for a withdrawal declaration stays where it is: the owner decides (lib/withdrawals.ts)
+          status: sql`CASE WHEN ${orders.status} = 'pending' AND ${orders.withdrawalHold} = 0 THEN 'confirmed' ELSE ${orders.status} END`,
         })
         .where(and(eq(orders.id, orderId), sql`${orders.paymentStatus} NOT IN ('paid', 'refunded')`))
-        .returning({ status: orders.status });
+        .returning({ status: orders.status, withdrawalHold: orders.withdrawalHold });
       if (updated.length === 0) return 'already_paid';
       if (info.attemptRef) await setAttemptStatus(info.provider, info.attemptRef, 'paid', info.ref, undefined, tx);
       if (updated[0].status === 'cancelled') {
@@ -380,6 +384,19 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
           tx,
         );
         return 'late_cancelled';
+      }
+      if (updated[0].withdrawalHold) {
+        // The buyer declared a withdrawal before this payment landed (an open checkout paid afterwards). The money is recorded
+        // so nobody forgets it, but no «thank you» goes out and the order does not move on: the owner refunds or proceeds.
+        await flagForReview(orderId, tx);
+        await addOrderEvent(
+          orderId,
+          'payment',
+          `ΠΡΟΣΟΧΗ: η πληρωμή (${info.provider}, αναφορά ${info.ref}, ${formatPrice(info.amountCents)}) ήρθε ενώ η παραγγελία είναι σε αναμονή λόγω δήλωσης υπαναχώρησης. Η κατάσταση δεν άλλαξε. Επιστρέψτε τα χρήματα από τον πάροχο πληρωμών και σημειώστε «Επιστροφή χρημάτων», ή χειριστείτε τη δήλωση και προχωρήστε την παραγγελία.`,
+          'system',
+          tx,
+        );
+        return 'held_withdrawal';
       }
       await addOrderEvent(orderId, 'payment', `Η πληρωμή με κάρτα ολοκληρώθηκε (${info.provider}, αναφορά ${info.ref}).`, 'system', tx);
       return 'paid';
@@ -409,6 +426,8 @@ export async function cancelOrder(orderId: number, actor: string, reason?: strin
                 sql`${orders.paymentStatus} NOT IN ('paid', 'refunded')`,
                 eq(orders.status, 'pending'),
                 isNull(orders.paymentFlag),
+                // an order on hold for a withdrawal waits for the owner, who also tells the buyer what happens
+                eq(orders.withdrawalHold, false),
                 // a delayed payment (SEPA…) that is still on its way is not abandoned
                 sql`NOT EXISTS (SELECT 1 FROM payment_attempts a WHERE a.order_id = ${orders.id} AND a.status = 'processing')`,
               )
@@ -463,6 +482,8 @@ export async function releaseAbandonedCardOrders(): Promise<number> {
         eq(orders.status, 'pending'),
         // an order with a payment problem waits for the owner (the money may already be taken): never auto-cancelled
         isNull(orders.paymentFlag),
+        // …nor one on hold for a withdrawal declaration
+        eq(orders.withdrawalHold, false),
         lt(orders.createdAt, cutoff),
         // the buyer finished a delayed payment that has not settled yet: wait for the gateway's answer
         sql`NOT EXISTS (SELECT 1 FROM payment_attempts a WHERE a.order_id = ${orders.id} AND a.status = 'processing')`,
@@ -512,6 +533,8 @@ export async function releaseExpiredBankTransferOrders(): Promise<number> {
         eq(orders.status, 'pending'),
         // an order with a payment problem waits for the owner: never auto-cancelled
         isNull(orders.paymentFlag),
+        // …nor one on hold for a withdrawal declaration (no «δεν εισπράχθηκε η κατάθεση» mail after the buyer withdrew)
+        eq(orders.withdrawalHold, false),
         lt(orders.createdAt, cutoff),
       ),
     );

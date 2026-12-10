@@ -7,6 +7,7 @@ import type { CategoryNode } from '@/lib/catalog';
 import { fullAddress, groupedHours, mapsDirectionsUrl, mapsPlaceUrl, type ShopSettings } from '@/lib/settings';
 import { shopServices, type ShopService } from '@/lib/shop-services';
 import { telHref } from '@/lib/utils';
+import { WITHDRAW_BUTTON_LABEL, WITHDRAW_PATH } from '@/lib/withdrawal-labels';
 
 const SERVICE_LINE: Record<ShopService, { icon: typeof Truck; label: string }> = {
   courier: { icon: Truck, label: 'Αποστολή σε όλη την Ελλάδα' },
@@ -20,7 +21,7 @@ const SERVICE_LINE: Record<ShopService, { icon: typeof Truck; label: string }> =
  * `canOrder` false = catalogue mode: nothing about orders, shipping, returns or accounts (see store-context.tsx)
  * `cardProviderConfigured`: the service line lists card only when a payment provider is set up on this deployment
  */
-export function Footer({ settings, tree, canOrder, cardProviderConfigured }: { settings: ShopSettings; tree: CategoryNode[]; canOrder: boolean; cardProviderConfigured: boolean }) {
+export function Footer({ settings, tree, canOrder, cardProviderConfigured, showWithdraw }: { settings: ShopSettings; tree: CategoryNode[]; canOrder: boolean; cardProviderConfigured: boolean; showWithdraw: boolean }) {
   const { shop } = settings;
   const services = shopServices(settings, cardProviderConfigured);
   return (
@@ -89,6 +90,8 @@ export function Footer({ settings, tree, canOrder, cardProviderConfigured }: { s
             {/* the two policy pages are public even while ordering is closed (OrdersNotOpenNotice, legal-shell.tsx) */}
             <li><Link href="/shipping-payments" className="hover:text-white">Αποστολές & πληρωμές</Link></li>
             <li><Link href="/returns" className="hover:text-white">Επιστροφές & υπαναχώρηση</Link></li>
+            {/* the withdrawal function: shown whenever buying is possible, and from the first real order on whatever the switches say (lib/withdrawals.ts) */}
+            {showWithdraw && <li><Link href={WITHDRAW_PATH} className="font-semibold text-white hover:text-oil-300">{WITHDRAW_BUTTON_LABEL}</Link></li>}
             <li><Link href="/about" className="hover:text-white">Το κατάστημα</Link></li>
             <li><Link href="/contact" className="hover:text-white">Επικοινωνία</Link></li>
             {canOrder && <li><Link href="/account" className="hover:text-white">Ο λογαριασμός μου</Link></li>}

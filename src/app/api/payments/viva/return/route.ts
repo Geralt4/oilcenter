@@ -4,6 +4,7 @@ import { addOrderEvent } from '@/lib/orders';
 import { siteUrl } from '@/lib/payments';
 import { findOrderByPayment, setAttemptStatus } from '@/lib/payments/attempts';
 import { reportUnmatchedPayment, settleCardPayment } from '@/lib/payments/settle';
+import { onWithdrawalHold } from '@/lib/withdrawals';
 import { vivaRetrieveTransaction, vivaTransactionIsOurs } from '@/lib/payments/viva';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
 
@@ -51,7 +52,7 @@ export async function GET(request: Request) {
       const outcome = await settleCardPayment(order, { provider: 'viva', ref: transactionId, amountCents: tx.amountCents, currency: tx.currency, attemptRef: orderCode });
       // A payment that does not add up, or that belongs to a cancelled or refunded order, is the owner's to sort out: no "success" page and
       // no secret link, whichever of the browser return and the webhook got there first (hence the order's own status too).
-      if (order.status === 'cancelled' || order.paymentStatus === 'refunded' || (outcome !== 'paid' && outcome !== 'already_paid' && outcome !== 'paid_after_manual')) return back('review');
+      if (order.status === 'cancelled' || order.paymentStatus === 'refunded' || (await onWithdrawalHold(order.id)) || (outcome !== 'paid' && outcome !== 'already_paid' && outcome !== 'paid_after_manual')) return back('review');
       return NextResponse.redirect(`${siteUrl()}/order/${order.number}?t=${order.accessToken}&payment=success`);
     }
     // Viva sends the buyer to the Success URL for a payment that is still pending as well (status A, e.g. IRIS):

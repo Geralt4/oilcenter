@@ -152,6 +152,35 @@ export function formatDateTime(d: Date | number): string {
   return dateTimeFmt.format(d);
 }
 
+const dateTimeSecondsFmt = new Intl.DateTimeFormat('el-GR', {
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'Europe/Athens',
+  // the offset makes the moment unambiguous (the hour repeated when the clocks go back in October) on a durable receipt
+  timeZoneName: 'shortOffset',
+});
+
+/** «10/12/2026, 18:04:31» in Athens time: for records whose exact moment matters (a withdrawal declaration's receipt). */
+export function formatDateTimeSeconds(d: Date | number): string {
+  return dateTimeSecondsFmt.format(d);
+}
+
+/**
+ * The last millisecond of the `days`-th calendar day after `from`, in Athens time: «14 days from receipt» ends at
+ * 23:59:59.999 of the 14th day whatever the hour of receipt, and a clock change in between does not move it.
+ */
+export function athensEndOfDayAfter(from: Date, days: number): Date {
+  const [y, m, d] = formatAthensDate(from).split('-').map(Number);
+  const target = new Date(Date.UTC(y, m - 1, d + days));
+  const iso = `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}-${String(target.getUTCDate()).padStart(2, '0')}`;
+  return parseAthensDate(iso, 'end')!;
+}
+
 /** 4500 → "4,5 kg", 300 → "300 g" */
 export function formatWeight(grams: number): string {
   if (grams >= 1000) return `${(grams / 1000).toLocaleString('el-GR', { maximumFractionDigits: 1 })} kg`;

@@ -4,6 +4,7 @@ import { addOrderEvent } from '@/lib/orders';
 import { siteUrl } from '@/lib/payments';
 import { findOrderByPayment, setAttemptStatus } from '@/lib/payments/attempts';
 import { reportUnmatchedPayment, settleCardPayment } from '@/lib/payments/settle';
+import { onWithdrawalHold } from '@/lib/withdrawals';
 import { stripeRetrieveSession, stripeSessionIsOurs } from '@/lib/payments/stripe';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
 
@@ -45,7 +46,7 @@ export async function GET(request: Request) {
       // no «thank you» page and no secret link, whichever of the browser return and the webhook got there first (hence
       // the order's own status too). The Viva route does the same.
       const settled = outcome === 'paid' || outcome === 'already_paid' || outcome === 'paid_after_manual';
-      if (order.status === 'cancelled' || order.paymentStatus === 'refunded' || !settled) return back('review');
+      if (order.status === 'cancelled' || order.paymentStatus === 'refunded' || (await onWithdrawalHold(order.id)) || !settled) return back('review');
       return NextResponse.redirect(`${siteUrl()}/order/${order.number}?t=${order.accessToken}&payment=success`);
     }
     // a delayed payment method is not a failure: «pay again» here would charge the buyer twice once it settles

@@ -214,5 +214,11 @@ Two things to remember on that day:
 - **Startup checks.** The server refuses to boot with partial Smart Checkout credentials or demo credentials on a public
   `SITE_URL` with commerce on. It warns if card payments are configured and commerce is on but the merchant ID or API key is missing.
 
+- **Withdrawals and card payments.** A buyer can declare a withdrawal while a Viva checkout is still open. The order is then on
+  hold: «Πληρωμή» on the order page is hidden and refused server-side, and a payment that still lands is recorded as paid but
+  flagged («ΠΡΟΣΟΧΗ … δήλωσης υπαναχώρησης», outcome `held_withdrawal`): no confirmation to the buyer, the status stays.
+  Refund it in Viva, mark «Επιστροφή χρημάτων», then mark the declaration handled in *Υπαναχωρήσεις*. The browser return
+  sends such an order to the review notice, not to «ευχαριστούμε».
+
 **To turn commerce off**, set `COMMERCE_ENABLED=false` and deploy. Orders already paid stay paid. If a buyer may have
 paid on a Viva checkout that was already open, reconcile that transaction in Viva before retrying or refunding it.

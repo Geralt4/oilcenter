@@ -4,6 +4,7 @@ import { LegalShell } from '@/components/store/legal-shell';
 import { ordersOpen } from '@/lib/commerce-flag';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
+import { hasRealOrders } from '@/lib/withdrawals';
 
 export const metadata: Metadata = {
   title: 'Πολιτική απορρήτου',
@@ -15,9 +16,10 @@ export default async function PrivacyPage() {
   const { shop, storefront } = await getSettings();
   // Catalogue mode (lib/catalogue-mode.ts): with online ordering closed there are no orders, accounts, card payments or
   // parcels, so the lines about them are left out — the policy describes what the site does today.
-  const selling = ordersOpen(storefront);
+  // the order data of past purchases is still held (and described here) after ordering closes
+  const selling = ordersOpen(storefront) || (await hasRealOrders());
   return (
-    <LegalShell href="/privacy" title="Πολιτική απορρήτου" updated="Οκτώβριος 2026">
+    <LegalShell href="/privacy" title="Πολιτική απορρήτου" updated="Δεκέμβριος 2026">
       <h2>Υπεύθυνος επεξεργασίας</h2>
       <p><strong>{shop.legalName}</strong>, {fullAddress(shop)} · τηλ. <span className="tabular">{shop.phone}</span>{shop.email && <> · <a href={`mailto:${shop.email}`}>{shop.email}</a></>}. Για οποιοδήποτε ζήτημα προσωπικών δεδομένων επικοινωνήστε μαζί μας στα παραπάνω στοιχεία.</p>
 
@@ -33,6 +35,8 @@ export default async function PrivacyPage() {
               <tr><td>Στοιχεία λογαριασμού (e-mail, κρυπτογραφημένος κωδικός)</td><td>Σύνδεση και ιστορικό παραγγελιών, εφόσον δημιουργήσετε λογαριασμό</td><td>Εκτέλεση σύμβασης</td></tr>
             </>
           )}
+          {/* not tied to `selling`: the withdrawal form stays open for purchases already made while ordering is closed */}
+          <tr><td>Ονοματεπώνυμο, e-mail, αριθμός παραγγελίας και ό,τι γράψετε στη φόρμα υπαναχώρησης, με την ημερομηνία και ώρα υποβολής</td><td>Καταχώρηση της δήλωσης υπαναχώρησης, αποστολή απόδειξης, επιστροφή των χρημάτων</td><td>Έννομη υποχρέωση</td></tr>
           <tr><td>Μηνύματα φόρμας επικοινωνίας</td><td>Απάντηση στο αίτημά σας</td><td>Έννομο συμφέρον</td></tr>
           <tr><td>Στοιχεία οχήματος (μάρκα, μοντέλο, έτος, κινητήρας) με το όνομα και το τηλέφωνό σας, από τη φόρμα «Ποιο λάδι χρειάζεται το όχημά μου;»</td><td>Για να σας προτείνουμε το κατάλληλο λιπαντικό και να σας καλέσουμε</td><td>Έννομο συμφέρον (απάντηση σε δικό σας αίτημα)</td></tr>
           {storefront.b2bPage && <tr><td>Στοιχεία επιχείρησης (επωνυμία, ΑΦΜ αν το δώσετε) και υπευθύνου επικοινωνίας, από τη φόρμα προσφοράς για επαγγελματίες</td><td>Σύνταξη και αποστολή της προσφοράς που ζητήσατε</td><td>Μέτρα πριν από τη σύναψη σύμβασης, κατόπιν αιτήματός σας</td></tr>}
@@ -55,7 +59,7 @@ export default async function PrivacyPage() {
       <p>Δεν πουλάμε και δεν παραχωρούμε τα δεδομένα σας σε τρίτους για διαφημιστικούς σκοπούς.</p>
 
       <h2>Για πόσο τα κρατάμε</h2>
-      <p>{selling && 'Τα στοιχεία παραγγελιών και τα φορολογικά παραστατικά διατηρούνται για όσο χρόνο ορίζει η φορολογική νομοθεσία. '}Τα μηνύματα επικοινωνίας διαγράφονται όταν παύσουν να χρειάζονται. Το e-mail που αφήσατε για να ειδοποιηθείτε διαγράφεται μόλις σταλεί η ειδοποίηση ή νωρίτερα, αν το ζητήσετε.{selling && ' Τον λογαριασμό σας μπορείτε να ζητήσετε να διαγραφεί οποτεδήποτε.'}</p>
+      <p>{selling && 'Τα στοιχεία παραγγελιών και τα φορολογικά παραστατικά διατηρούνται για όσο χρόνο ορίζει η φορολογική νομοθεσία. '}Οι δηλώσεις υπαναχώρησης διατηρούνται όσο και τα στοιχεία της παραγγελίας στην οποία αφορούν, ως απόδειξη ότι υποβλήθηκαν και διεκπεραιώθηκαν. Τα μηνύματα επικοινωνίας διαγράφονται όταν παύσουν να χρειάζονται. Το e-mail που αφήσατε για να ειδοποιηθείτε διαγράφεται μόλις σταλεί η ειδοποίηση ή νωρίτερα, αν το ζητήσετε.{selling && ' Τον λογαριασμό σας μπορείτε να ζητήσετε να διαγραφεί οποτεδήποτε.'}</p>
 
       <h2>Τα δικαιώματά σας</h2>
       <p>Έχετε δικαίωμα πρόσβασης, διόρθωσης, διαγραφής, περιορισμού της επεξεργασίας, φορητότητας και εναντίωσης. Για να τα ασκήσετε, {shop.email ? <>στείλτε μας e-mail στο <a href={`mailto:${shop.email}`}>{shop.email}</a></> : <>επικοινωνήστε μαζί μας στο <span className="tabular">{shop.phone}</span> ή στη διεύθυνση του καταστήματος</>}· απαντάμε μέσα σε έναν μήνα. Αν θεωρείτε ότι η επεξεργασία παραβιάζει τον νόμο, μπορείτε να υποβάλετε καταγγελία στην Αρχή Προστασίας Δεδομένων Προσωπικού Χαρακτήρα (<a href="https://www.dpa.gr" target="_blank" rel="noopener noreferrer">www.dpa.gr</a>).</p>

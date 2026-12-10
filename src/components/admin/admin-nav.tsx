@@ -3,12 +3,13 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
-import { BadgeEuro, Boxes, ChartColumn, Inbox, LayoutDashboard, Menu, Package, Percent, Rss, Settings, ShoppingBag, Tags, Ticket, X } from 'lucide-react';
+import { BadgeEuro, Boxes, ChartColumn, Inbox, LayoutDashboard, Menu, Package, Percent, Rss, Settings, ShoppingBag, Tags, Ticket, Undo2, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const ITEMS = [
   { href: '/admin', label: 'Επισκόπηση', icon: LayoutDashboard, exact: true, badge: 'attention' as const },
   { href: '/admin/orders', label: 'Παραγγελίες', icon: ShoppingBag, badge: 'orders' as const },
+  { href: '/admin/withdrawals', label: 'Υπαναχωρήσεις', icon: Undo2, badge: 'withdrawals' as const },
   { href: '/admin/prices', label: 'Τιμές', icon: BadgeEuro, badge: 'prices' as const },
   { href: '/admin/products', label: 'Προϊόντα', icon: Package },
   { href: '/admin/categories', label: 'Κατηγορίες', icon: Boxes },
@@ -21,7 +22,7 @@ const ITEMS = [
   { href: '/admin/settings', label: 'Ρυθμίσεις', icon: Settings },
 ];
 
-export function AdminNav({ badges }: { badges: { orders: number; prices: number; messages: number; attention: number } }) {
+export function AdminNav({ badges }: { badges: { orders: number; withdrawals: number; prices: number; messages: number; attention: number } }) {
   const pathname = usePathname();
   // Remember WHERE the drawer was opened: navigating away closes it with no effect / extra render.
   const [openedAt, setOpenedAt] = useState<string | null>(null);

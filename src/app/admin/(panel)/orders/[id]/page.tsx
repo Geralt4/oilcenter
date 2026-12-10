@@ -1,20 +1,22 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import { ExternalLink, Mail, Phone } from 'lucide-react';
 import { resendOrderMails, resolvePaymentReview, updateOrder } from '@/app/admin/actions';
 import { AdminForm } from '@/components/admin/admin-form';
+import { WithdrawalCard } from '@/components/admin/withdrawal-card';
 import { PrintButton } from '@/components/admin/print-button';
 import { Card, Check, Field, PageHeader, PaymentBadge, StatusBadge } from '@/components/admin/ui';
 import { AvailabilityTag } from '@/components/store/availability';
 import { requireAdmin } from '@/lib/auth/session';
 import { db } from '@/lib/db';
-import { orderEvents, orders, paymentAttempts, type OrderStatus, type PaymentStatus } from '@/lib/db/schema';
+import { orderEvents, orders, paymentAttempts, withdrawalMails, type OrderStatus, type PaymentStatus } from '@/lib/db/schema';
 import { ORDER_STATUS_LABELS, PAYMENT_STATUS_LABELS } from '@/lib/orders';
 import { givenUpMailsOfOrder, MAIL_KIND_LABELS } from '@/lib/payments/mail-delivery';
 import { PAYMENT_LABELS, SHIPPING_LABELS } from '@/lib/pricing';
-import { cn, formatDateTime, formatPrice, formatWeight, vatPortion } from '@/lib/utils';
+import { cn, formatAthensDate, formatDateTime, formatPrice, formatWeight, vatPortion } from '@/lib/utils';
+import { withdrawalsOfOrders } from '@/lib/withdrawals';
 
 export const metadata = { title: 'Παραγγελία' };
 
@@ -28,6 +30,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   if (!order) notFound();
   const attempts = await db.select().from(paymentAttempts).where(eq(paymentAttempts.orderId, order.id)).orderBy(asc(paymentAttempts.id));
   const givenUp = await givenUpMailsOfOrder(order.id);
+  const declarations = await withdrawalsOfOrders([order.id]);
+  const declarationMails = declarations.length ? await db.select().from(withdrawalMails).where(inArray(withdrawalMails.withdrawalId, declarations.map((w) => w.id))).orderBy(asc(withdrawalMails.id)) : [];
+  const openDeclarations = declarations.filter((w) => !w.resolvedAt);
 
   const pickup = order.shippingMethod === 'pickup';
   // offer only the statuses that make sense for how this order is delivered
@@ -41,6 +46,20 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
         <PrintButton />
         <Link href={`/order/${order.number}?t=${order.accessToken}`} target="_blank" className="flex h-10 items-center gap-2 rounded-xl border border-ink-200 bg-white px-3.5 text-sm font-semibold text-ink-900 hover:bg-ink-50 print:hidden"><ExternalLink className="h-4 w-4" />Όπως τη βλέπει ο πελάτης</Link>
       </PageHeader>
+
+      {order.withdrawalHold && (
+        <div role="alert" className="mb-6 rounded-2xl border border-amber-300 bg-amber-50 p-4 print:hidden">
+          <p className="font-bold text-amber-950">Σε αναμονή: ο πελάτης υπέβαλε δήλωση υπαναχώρησης</p>
+          <p className="mt-1 text-sm text-amber-900">
+            Δεν ξεκινά νέα πληρωμή με κάρτα, η παραγγελία δεν ακυρώνεται αυτόματα και δεν προχωρά σε αποστολή ή παραλαβή. Επικοινωνήστε με τον πελάτη, επιστρέψτε ό,τι πλήρωσε μέσα σε 14 ημέρες και σημειώστε τη δήλωση ως διεκπεραιωμένη πιο κάτω ({openDeclarations.map((w) => w.reference).join(', ')}).
+            Αν η παραγγελία δεν έχει σταλεί, συνήθως αρκεί να την ακυρώσετε.
+            {openDeclarations.some((w) => w.verification === 'number_email' || w.verification === 'none') && (
+              <strong className="mt-1 block">Προσοχή: η δήλωση έγινε μόνο με αριθμό παραγγελίας και e-mail (ή αντιστοιχίστηκε από τη διαχείριση): δεν αποδεικνύει ότι την έκανε ο ίδιος ο αγοραστής. Αν έχετε αμφιβολία, επιβεβαιώστε τηλεφωνικά πριν ακυρώσετε.</strong>
+            )}
+          </p>
+          <a href="#withdrawals" className="mt-2 inline-block text-sm font-semibold text-amber-950 underline">Στη δήλωση</a>
+        </div>
+      )}
 
       {order.paymentFlag === 'review' && (
         <div role="alert" className="mb-6 rounded-2xl border border-red-200 bg-red-50 p-4 print:hidden">
@@ -120,7 +139,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               {attempts.length > 0 && (
                 <div className="mt-1 text-sm text-ink-800">
                   <strong>Προσπάθειες πληρωμής:</strong>
-                  <ul className="tabular mt-0.5 text-xs text-ink-600">{attempts.map((a) => <li key={a.id}>{a.provider} · {a.ref} · {ATTEMPT_LABELS[a.status]}</li>)}</ul>
+                  <ul className="tabular mt-0.5 text-xs text-ink-600">{attempts.map((a) => <li key={a.id}>{a.provider} · {a.ref} · {ATTEMPT_LABELS[a.status]} · {formatDateTime(a.createdAt)}</li>)}</ul>
                 </div>
               )}
               <p className="mt-1 text-sm text-ink-800"><strong>Παραστατικό:</strong> {order.docType === 'invoice' ? 'Τιμολόγιο' : 'Απόδειξη'}</p>
@@ -139,13 +158,18 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               {!pickup && <input type="hidden" name="loadedTrackingCarrier" value={order.trackingCarrier ?? ''} />}
               {!pickup && <input type="hidden" name="loadedTrackingNumber" value={order.trackingNumber ?? ''} />}
               <input type="hidden" name="loadedAdminNotes" value={order.adminNotes ?? ''} />
+              <input type="hidden" name="loadedReceivedAt" value={order.receivedAt ? String(order.receivedAt.getTime()) : ''} />
               <div className="space-y-4">
                 <Field label="Κατάσταση">
                   <select name="status" defaultValue={order.status} className="field cursor-pointer">
                     {statuses.map((s) => <option key={s} value={s}>{ORDER_STATUS_LABELS[s]}</option>)}
                   </select>
                 </Field>
+                {order.withdrawalHold && <Check name="withdrawalOverride" label="Προχώρησε την παραγγελία παρά τη δήλωση υπαναχώρησης" hint="Μόνο αν ο πελάτης ανακάλεσε τη δήλωση ή συμφωνήσατε κάτι άλλο. Η ακύρωση δεν το χρειάζεται." />}
                 <Check name="notify" label="Ενημέρωση του πελάτη με e-mail" hint="Στέλνεται μόνο όταν αλλάζει η κατάσταση." defaultChecked />
+                <Field label="Παραλαβή από τον πελάτη" hint="Από αυτή τη μέρα μετρούν οι 14 ημέρες υπαναχώρησης. Συμπληρώνεται σήμερα όταν η παραγγελία γίνεται «Ολοκληρώθηκε»· διορθώστε τη αν ο πελάτης την παρέλαβε άλλη μέρα.">
+                  <input key={order.receivedAt?.getTime() ?? 'none'} type="date" name="receivedAt" defaultValue={formatAthensDate(order.receivedAt)} max={formatAthensDate(new Date())} className="field tabular" />
+                </Field>
                 <Field label="Πληρωμή" hint={order.paymentMethod === 'card' ? 'Οι πληρωμές με κάρτα σημειώνονται αυτόματα. Αν επιστρέψατε ΟΛΟΚΛΗΡΗ την πληρωμή στον πάροχο πληρωμών, επιλέξτε «Επιστροφή χρημάτων». Αν επιστρέψατε μόνο μια δεύτερη πληρωμή, αφήστε το όπως είναι και πατήστε «Το χειρίστηκα» στο κόκκινο πλαίσιο.' : 'Επιλέξτε «Εξοφλήθηκε» όταν εισπράξετε (αντικαταβολή, κατάθεση, στο κατάστημα).'}>
                   <select name="paymentStatus" defaultValue={order.paymentStatus} className="field cursor-pointer">
                     {(Object.keys(PAYMENT_STATUS_LABELS) as PaymentStatus[]).map((p) => <option key={p} value={p}>{PAYMENT_STATUS_LABELS[p]}</option>)}
@@ -162,6 +186,18 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             </AdminForm>
             <p className="mt-4 text-xs leading-relaxed text-ink-500">Η ακύρωση επιστρέφει αυτόματα τα τεμάχια στο απόθεμα (για όσες συσκευασίες παρακολουθείται) και δεν αναιρείται.</p>
           </Card>
+
+          {declarations.length > 0 && (
+            <div id="withdrawals">
+              <Card title="Υπαναχώρηση">
+                <div className="space-y-4">
+                  {declarations.map((w) => (
+                    <WithdrawalCard key={w.id} withdrawal={w} order={order} mails={declarationMails.filter((m) => m.withdrawalId === w.id)} showOrderLink={false} />
+                  ))}
+                </div>
+              </Card>
+            </div>
+          )}
 
           <Card title="Ιστορικό">
             <ol className="space-y-3 border-l-2 border-line pl-4">

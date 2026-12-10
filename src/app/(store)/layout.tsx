@@ -13,6 +13,7 @@ import { cardProvider } from '@/lib/payments';
 import { mapsDirectionsUrl } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
 import { telHref } from '@/lib/utils';
+import { withdrawalLinkVisible } from '@/lib/withdrawals';
 
 // Every storefront page reads live prices / stock from the database.
 export const dynamic = 'force-dynamic';
@@ -34,6 +35,8 @@ export default async function StoreLayout({ children }: { children: React.ReactN
   const { ordersEnabled } = settings.storefront;
   // The deployment switch wins over both the database toggle and an admin session (lib/commerce-flag.ts).
   const canOrder = commerceEnabled() && (ordersEnabled || admin !== null);
+  // the way out of a purchase outlives the checkout: once a real order exists the link stays, whatever the switches say
+  const showWithdraw = await withdrawalLinkVisible(canOrder);
   const config: PublicStoreConfig = {
     shipping: settings.shipping,
     payments,
@@ -57,7 +60,7 @@ export default async function StoreLayout({ children }: { children: React.ReactN
       <main id="main">
         {children}
       </main>
-      <Footer settings={settings} tree={tree} canOrder={config.canOrder} cardProviderConfigured={config.cardProviderConfigured} />
+      <Footer settings={settings} tree={tree} canOrder={config.canOrder} cardProviderConfigured={config.cardProviderConfigured} showWithdraw={showWithdraw} />
       <BottomBar phoneHref={telHref(settings.shop.phone)} directionsHref={mapsDirectionsUrl(settings.shop)} />
       {config.canOrder && <CartDrawer />}
       <CookieNotice />
