@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ProductListing } from '@/components/store/product-listing';
-import { getBrandBySlug } from '@/lib/catalog';
+import { getBrandBySlug, getProductBySlug } from '@/lib/catalog';
 import type { RawSearchParams } from '@/lib/listing-params';
 import { getSettings } from '@/lib/settings.server';
 
@@ -12,6 +13,27 @@ const accelerateIntro = 'Στον κατάλογό μας θα βρείτε λά
   + 'Αν χρειάζεστε βοήθεια, επικοινωνήστε μαζί μας.';
 
 const accelerateMetaDescription = 'Λιπαντικά accelerate στο Oil Center στη Θεσσαλονίκη. Δείτε λάδια κινητήρα 5W-30 και 5W-40, βαλβολίνες, υγρά ATF και λιπαντικά για φορτηγά και αγροτικά μηχανήματα.';
+
+async function AccelerateBuyingGuide() {
+  const [ecoAc, ecoSyn] = await Promise.all([
+    getProductBySlug('accelerate-5w-30-eco-ac'),
+    getProductBySlug('accelerate-5w-30-eco-syn'),
+  ]);
+  if (!ecoAc || !ecoSyn) return null;
+
+  return (
+    <section aria-labelledby="accelerate-buying-guide" className="prose-oc mt-12 max-w-3xl">
+      <h2 id="accelerate-buying-guide">Πώς να επιλέξετε λιπαντικό accelerate</h2>
+      <p>
+        Τα <Link href={`/product/${ecoAc.slug}`}>accelerate 5W-30 Eco-AC</Link> και{' '}
+        <Link href={`/product/${ecoSyn.slug}`}>5W-30 Eco-SYN</Link> έχουν το ίδιο ιξώδες, αλλά διαφορετικές προδιαγραφές.
+        Στον κατάλογό μας, το Eco-AC αναφέρει ACEA C2 και το Eco-SYN ACEA C3.
+        Ελέγξτε ποια προδιαγραφή ζητά το εγχειρίδιο του οχήματός σας πριν επιλέξετε.
+        Αν δεν τη βρίσκετε, <Link href="/find-my-oil">στείλτε μας τα στοιχεία του οχήματός σας για να σας βοηθήσουμε</Link>.
+      </p>
+    </section>
+  );
+}
 
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
@@ -49,6 +71,7 @@ export default async function BrandPage({ params, searchParams }: Props) {
       title={brand.name}
       eyebrow={brand.country ? `Μάρκα · ${brand.country}` : 'Μάρκα'}
       description={description}
+      footer={brand.slug === 'accelerate' && Object.keys(sp).length === 0 && <AccelerateBuyingGuide />}
       crumbs={[
         { name: 'Μάρκες', href: '/brands' },
         { name: brand.name, href: `/brand/${brand.slug}` },
