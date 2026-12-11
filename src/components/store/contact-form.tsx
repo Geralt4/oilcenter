@@ -2,11 +2,12 @@
 
 import { CircleCheck, LoaderCircle, Send } from 'lucide-react';
 import { sendContactMessage, type ContactState } from '@/app/(store)/contact/actions';
+import { FormGuardFields, useProtectedForm } from '@/components/store/form-guard';
 import { buttonClass } from '@/components/ui/button';
-import { useKeptForm } from '@/components/ui/use-kept-form';
+import type { FormChallenge } from '@/lib/pow';
 
-export function ContactForm() {
-  const { state, pending, formRef, formAction, onSubmit } = useKeptForm<ContactState>(sendContactMessage, null);
+export function ContactForm({ challenge, shopPhone }: { challenge: FormChallenge; shopPhone?: string }) {
+  const { state, pending, formRef, formAction, onSubmit, onInteract, challenge: activeChallenge } = useProtectedForm<ContactState>(sendContactMessage, null, challenge);
 
   if (state?.ok) {
     return (
@@ -19,7 +20,7 @@ export function ContactForm() {
 
   const err = (name: string) => state?.fieldErrors?.[name];
   return (
-    <form ref={formRef} action={formAction} onSubmit={onSubmit} className="grid gap-4 sm:grid-cols-2" noValidate>
+    <form ref={formRef} action={formAction} onSubmit={onSubmit} onFocus={onInteract} onInput={onInteract} onPointerDown={onInteract} className="grid gap-4 sm:grid-cols-2" noValidate>
       {state && !state.ok && <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-800 sm:col-span-2">{state.message}</p>}
       <div>
         <label htmlFor="c-name" className="label">Ονοματεπώνυμο</label>
@@ -44,10 +45,7 @@ export function ContactForm() {
         <textarea id="c-message" name="message" rows={5} required aria-invalid={Boolean(err('message'))} placeholder="Πείτε μας μάρκα, μοντέλο, έτος και κινητήρα του οχήματος για να σας προτείνουμε το σωστό προϊόν." className="field resize-y" />
         {err('message') && <p className="mt-1.5 text-sm font-medium text-red-600">{err('message')}</p>}
       </div>
-      {/* honeypot */}
-      <div aria-hidden="true" className="absolute -left-[9999px] h-0 w-0 overflow-hidden">
-        <label>Website<input name="website" tabIndex={-1} autoComplete="off" /></label>
-      </div>
+      <FormGuardFields challenge={activeChallenge} shopPhone={shopPhone} />
       <div className="sm:col-span-2">
         <button type="submit" disabled={pending} className={buttonClass({ variant: 'dark', size: 'lg' })}>
           {pending ? <LoaderCircle className="h-5 w-5 animate-spin" /> : <Send className="h-4 w-4" />}

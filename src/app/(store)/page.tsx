@@ -12,6 +12,7 @@ import { getBrands, getCategoryTree, getFeaturedProducts, getPopularViscosities,
 import { jsonLdString, localBusinessJsonLd } from '@/lib/seo';
 import { BRANDS_ON_SHELF } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
+import { createFormChallenge } from '@/lib/spam-guard';
 import { formatPrice, telHref } from '@/lib/utils';
 
 // The root layout deliberately sets no canonical; the home page declares its own like every indexable page.
@@ -242,7 +243,7 @@ export default async function HomePage() {
             <h2 className="display text-2xl sm:text-3xl">Σύντομα και online παραγγελίες</h2>
             <p className="mt-1.5 max-w-xl text-ink-700">Ετοιμάζουμε το ηλεκτρονικό μας κατάστημα. Μέχρι τότε θα μας βρείτε στο τηλέφωνο και στο κατάστημα.</p>
             <div className="max-w-xl">
-              <LaunchSignupForm />
+              <LaunchSignupForm challenge={createFormChallenge('launch-signup')} shopPhone={shop.phone} />
             </div>
           </div>
         </section>

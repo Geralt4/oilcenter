@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { MapPin, Phone } from 'lucide-react';
 import { LaunchSignupForm } from '@/components/store/launch-signup-form';
 import { buttonClass } from '@/components/ui/button';
+import type { FormChallenge } from '@/lib/pow';
 import { cn, telHref } from '@/lib/utils';
 
 /** Shown instead of the checkout button / form while the owner keeps online ordering closed (Admin → Ρυθμίσεις). */
@@ -11,11 +12,13 @@ type Props = {
   compact?: boolean;
   /** offer "tell me when online orders open" (Admin → Ρυθμίσεις) */
   signup?: boolean;
+  /** signed anti-spam challenge issued by the server page when rendering the full signup form */
+  signupChallenge?: FormChallenge;
   onNavigate?: () => void;
   className?: string;
 };
 
-export function OrdersClosedNotice({ phone, compact, signup, onNavigate, className }: Props) {
+export function OrdersClosedNotice({ phone, compact, signup, signupChallenge, onNavigate, className }: Props) {
   return (
     <div className={cn('rounded-2xl border border-petrol-100 bg-petrol-50 text-petrol-700', compact ? 'p-4' : 'p-6 sm:p-8', className)}>
       <p className={cn('font-semibold text-ink-950', compact ? 'text-[0.9375rem]' : 'display text-2xl sm:text-3xl')}>Οι online παραγγελίες ανοίγουν σύντομα</p>
@@ -32,7 +35,7 @@ export function OrdersClosedNotice({ phone, compact, signup, onNavigate, classNa
           Πού θα μας βρείτε
         </Link>
       </div>
-      {signup && !compact && <LaunchSignupForm />}
+      {signup && !compact && signupChallenge && <LaunchSignupForm challenge={signupChallenge} shopPhone={phone} />}
     </div>
   );
 }
