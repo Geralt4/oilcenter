@@ -1252,6 +1252,275 @@ async function main() {
     check('--force with a good catalogue replaces it completely', ok.status === 0 && afterOk[0] === catalogue.products.length && afterOk[1] === sizes, [ok.status, afterOk, ok.stderr.slice(0, 200)]);
   }
 
+  console.log('Public form anti-spam guard');
+  {
+    const { createHash } = await import('node:crypto');
+    const { contactMessages, launchSignups } = await import('../src/lib/db/schema');
+    const { FORM_GUARD_FIELDS, hasLeadingZeroBits, sha256, solvePow, solvePowSync } = await import('../src/lib/pow');
+    const { ipKey } = await import('../src/lib/rate-limit');
+    const {
+      CHALLENGE_TTL_MS,
+      MIN_FILL_MS,
+      consumeFormNonce,
+      createFormChallenge,
+      detectEnquirySpam,
+      extractExternalUrls,
+      hasPersonNameLetters,
+      verifyFormGuard,
+    } = await import('../src/lib/spam-guard');
+    const { getSettings, saveSettingsGroup } = await import('../src/lib/settings.server');
+    const { sendContactMessage } = await import('../src/app/(store)/contact/actions');
+    const { sendVehicleEnquiry } = await import('../src/app/(store)/find-my-oil/actions');
+    const { sendQuoteRequest } = await import('../src/app/(store)/professionals/actions');
+    const { signupForLaunch } = await import('../src/app/(store)/checkout/signup-actions');
+
+    const saved = { secret: process.env.AUTH_SECRET, data: process.env.DATA_DIR, resend: process.env.RESEND_API_KEY, smtp: process.env.SMTP_HOST };
+    process.env.AUTH_SECRET = 'spam-guard-test-secret-at-least-32-characters-long';
+    process.env.DATA_DIR = path.join(dir, 'spam-guard-data');
+    delete process.env.RESEND_API_KEY;
+    delete process.env.SMTP_HOST;
+
+    try {
+      // 1. Pure-JS SHA-256 matches Node crypto byte-for-byte
+      const vectors = ['', 'abc', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'a'.repeat(130), 'Λάδι κινητήρα 5W-30 · Oil Center'];
+      const shaMatches = vectors.every((v) => Buffer.from(sha256(v)).equals(createHash('sha256').update(v, 'utf8').digest()));
+      check('pure-JS SHA-256 matches Node crypto on ASCII, block-boundary and Greek UTF-8 inputs', shaMatches);
+      check(
+        'hasLeadingZeroBits checks byte and sub-byte boundaries accurately',
+        hasLeadingZeroBits(new Uint8Array([0, 0x01, 0xff]), 15) &&
+          !hasLeadingZeroBits(new Uint8Array([0, 0x02, 0x00]), 15) &&
+          hasLeadingZeroBits(new Uint8Array([0, 0, 0xff]), 16) &&
+          !hasLeadingZeroBits(new Uint8Array([0, 0x01, 0x00]), 16),
+      );
+      const solvedSync = solvePowSync('0123456789abcdef0123456789abcdef', 12);
+      const solvedAsync = await solvePow('0123456789abcdef0123456789abcdef', 12);
+      const nodeDigest = createHash('sha256').update(`0123456789abcdef0123456789abcdef:${solvedSync}`).digest();
+      check('solvePow (sync and async) finds a valid solution verified by Node SHA-256', solvedSync === solvedAsync && hasLeadingZeroBits(nodeDigest, 12), { solvedSync, solvedAsync });
+      const abort = new AbortController();
+      abort.abort();
+      check('solvePow returns null when aborted before finishing', (await solvePow('deadbeefdeadbeefdeadbeefdeadbeef', 20, abort.signal)) === null);
+
+      // 2. IPv6 /64 normalization
+      check(
+        'ipKey keeps IPv4 intact and normalises IPv6 addresses to their /64 prefix',
+        ipKey('203.0.113.5') === '203.0.113.5' &&
+          ipKey('2001:db8:1:2::1') === '2001:db8:1:2::/64' &&
+          ipKey('2001:0db8:0001:0002:abcd:ef01:2345:6789') === '2001:db8:1:2::/64' &&
+          ipKey('2001:db8:1:3::1') !== '2001:db8:1:2::/64',
+      );
+
+      // 3. Challenge verification layers (honeypot, token, timing, PoW, expiry refresh, single-use nonce)
+      const t0 = 1_770_000_000_000;
+      const makeSolvedForm = (form: 'contact' | 'oil-finder' | 'quote' | 'launch-signup', issuedAt = t0, diff = 10) => {
+        const ch = createFormChallenge(form, { now: issuedAt, difficulty: diff });
+        const pow = solvePowSync(ch.salt, ch.difficulty);
+        const fd = new FormData();
+        fd.set(FORM_GUARD_FIELDS.token, ch.token);
+        fd.set(FORM_GUARD_FIELDS.pow, pow);
+        return { ch, pow, fd };
+      };
+
+      const valid = makeSolvedForm('contact');
+      const okGuard = await verifyFormGuard('contact', valid.fd, t0 + MIN_FILL_MS.contact + 500);
+      check('a valid aged token with solved PoW passes verifyFormGuard', okGuard.status === 'ok', okGuard);
+
+      const hpWeb = makeSolvedForm('contact');
+      hpWeb.fd.set(FORM_GUARD_FIELDS.honeypotWebsite, 'https://spam.example');
+      const hpWebRes = await verifyFormGuard('contact', hpWeb.fd, t0 + 10_000);
+      check('filling the legacy website honeypot is flagged as spam', hpWebRes.status === 'spam' && hpWebRes.reason === 'honeypot', hpWebRes);
+
+      const hpFax = makeSolvedForm('contact');
+      hpFax.fd.set(FORM_GUARD_FIELDS.honeypotFax, '249431827');
+      const hpFaxRes = await verifyFormGuard('contact', hpFax.fd, t0 + 10_000);
+      check('filling the secondary fax_number honeypot is flagged as spam', hpFaxRes.status === 'spam' && hpFaxRes.reason === 'honeypot', hpFaxRes);
+
+      const missingTok = await verifyFormGuard('contact', new FormData(), t0 + 10_000);
+      check('missing token is flagged as invalid_token', missingTok.status === 'spam' && missingTok.reason === 'invalid_token', missingTok);
+
+      const tampered = makeSolvedForm('contact');
+      tampered.fd.set(FORM_GUARD_FIELDS.token, `${tampered.ch.token}x`);
+      const tamperedRes = await verifyFormGuard('contact', tampered.fd, t0 + 10_000);
+      check('tampered token signature is refused', tamperedRes.status === 'spam' && tamperedRes.reason === 'invalid_token', tamperedRes);
+
+      const wrongForm = makeSolvedForm('launch-signup');
+      const wrongFormRes = await verifyFormGuard('contact', wrongForm.fd, t0 + 10_000);
+      check('a token minted for another form cannot be used on /contact', wrongFormRes.status === 'spam' && wrongFormRes.reason === 'invalid_token', wrongFormRes);
+
+      const fast = makeSolvedForm('contact');
+      const fastRes = await verifyFormGuard('contact', fast.fd, t0 + MIN_FILL_MS.contact - 500);
+      check('submitting faster than the minimum fill time is flagged as too_fast', fastRes.status === 'spam' && fastRes.reason === 'too_fast', fastRes);
+
+      const badPow = makeSolvedForm('contact');
+      badPow.fd.set(FORM_GUARD_FIELDS.pow, 'not-a-number');
+      const badPowRes = await verifyFormGuard('contact', badPow.fd, t0 + 10_000);
+      check('invalid or missing PoW is flagged as invalid_pow', badPowRes.status === 'spam' && badPowRes.reason === 'invalid_pow', badPowRes);
+
+      const expired = makeSolvedForm('contact');
+      const expiredAt = t0 + CHALLENGE_TTL_MS + 1_000;
+      const expiredRes = await verifyFormGuard('contact', expired.fd, expiredAt);
+      let refreshedWorks = false;
+      if (expiredRes.status === 'expired') {
+        const retryFd = new FormData();
+        retryFd.set(FORM_GUARD_FIELDS.token, expiredRes.freshChallenge.token);
+        retryFd.set(FORM_GUARD_FIELDS.pow, solvePowSync(expiredRes.freshChallenge.salt, expiredRes.freshChallenge.difficulty));
+        // A real visitor clicking Submit right after seeing the expired notice must not trip too_fast.
+        refreshedWorks = (await verifyFormGuard('contact', retryFd, expiredAt + 500)).status === 'ok';
+      }
+      check('an expired token returns a fresh challenge that works right away on retry', expiredRes.status === 'expired' && refreshedWorks, expiredRes);
+
+      // Single-use nonce replay protection
+      if (okGuard.status === 'ok') {
+        const firstBurn = await consumeFormNonce(okGuard.nonce);
+        const secondBurn = await consumeFormNonce(okGuard.nonce);
+        const replayedGuard = await verifyFormGuard('contact', valid.fd, t0 + 10_000);
+        check('a nonce can be consumed once and any replay is caught', firstBurn && !secondBurn && replayedGuard.status === 'spam' && replayedGuard.reason === 'replay', { firstBurn, secondBurn, replayedGuard });
+      }
+
+      // 4. Field & content spam heuristics
+      check('digits-only bot names fail hasPersonNameLetters while Greek and Latin names pass', !hasPersonNameLetters('249431827') && !hasPersonNameLetters('---') && hasPersonNameLetters('Ηλίας') && hasPersonNameLetters('John Smith'));
+      check(
+        'extractExternalUrls ignores oilcenter.gr links and oil grades while catching external URLs',
+        extractExternalUrls('Δείτε https://www.oilcenter.gr/product/castrol-edge-5w-30 και MB 229.51').length === 0 &&
+          extractExternalUrls('Try https://ultraleadgeneration.com and www.boostleadgen.com/demo').length === 2,
+      );
+
+      const boostLeadGenMessage = [
+        'Hi there,',
+        "You're reading this because I just filled in your contact form. If I were a customer, the clock would already be ticking.",
+        'An MIT study found that calling a online lead within 5 minutes rather than 30 makes you 100 times more likely to connect with them.',
+        '2. Our AI voice agent. It answers their questions, finds out what they need and books the appointment.',
+        'Try it: go to https://ultraleadgeneration.com, click the blue phone icon.',
+        'The first 14 days are free. No credit card is needed on our Basic plan.',
+        'Not a fit? Unsubscribe here: https://ultraleadgeneration.com/unsubscribe.aspx?d=oilcenter.gr',
+      ].join('\n\n');
+      check('the reported boostleadgen / ultraleadgeneration spam pitch is caught', detectEnquirySpam({ subject: 'A note about your website form', message: boostLeadGenMessage }) !== null);
+      check('a variant without the unsubscribe footer (pitch + 1 external URL) is still caught', detectEnquirySpam({ subject: 'A note about your website form', message: 'I just filled in your contact form. Visit https://ultraleadgeneration.com for a demo.' }) === 'outreach_url');
+      check('a linkless cold-outreach pitch with multiple outreach signals is still caught', detectEnquirySpam({ subject: 'A note about your website form', message: 'Our AI voice agent calls every online lead. The first 14 days are free and no credit card is needed.' }) === 'outreach_pitch');
+      check('HTML and BBCode links are caught', detectEnquirySpam({ message: 'Check <a href="https://spam.example">this</a>' }) === 'html_links' && detectEnquirySpam({ message: '[url=https://spam.example]offer[/url]' }) === 'html_links');
+      check('two external URLs are caught', detectEnquirySpam({ message: 'See https://one.example and https://two.example' }) === 'multiple_urls');
+
+      check('ordinary Greek enquiry passes', detectEnquirySpam({ subject: 'Λάδι για Toyota Yaris 2018', message: 'Καλησπέρα, έχω Toyota Yaris 1.33 βενζίνη του 2018. Ποιο λάδι 0W-20 προτείνετε;' }) === null);
+      check('Greek enquiry with two oilcenter.gr product links passes', detectEnquirySpam({ message: 'Ποιο ταιριάζει καλύτερα; https://www.oilcenter.gr/product/castrol-edge-5w-30-ll ή https://oilcenter.gr/product/motul-8100' }) === null);
+      check('Greek enquiry with one external manufacturer datasheet link passes', detectEnquirySpam({ message: 'Φέρνετε αυτό το πρόσθετο; https://www.liqui-moly.com/en/cera-tec-p000017.html' }) === null);
+      check('genuine English customer enquiry passes', detectEnquirySpam({ subject: 'Castrol Edge 5W-30', message: 'Hello, I am visiting Thessaloniki and need 5L of Castrol Edge 5W-30 LL for my Audi A3. Do you have it in stock?' }) === null);
+
+      // 5. End-to-end server actions on the throwaway database
+      requestHeaders.set('x-forwarded-for', '198.51.100.220');
+      const infoLogs: string[] = [];
+      const realInfo = console.info;
+      console.info = (...args: unknown[]) => void infoLogs.push(args.map(String).join(' '));
+      const countMessages = async () => (await db.select().from(contactMessages)).length;
+      const countSignups = async () => (await db.select().from(launchSignups)).length;
+      const agedToken = (form: 'contact' | 'oil-finder' | 'quote' | 'launch-signup') => {
+        const ch = createFormChallenge(form, { now: Date.now() - MIN_FILL_MS[form] - 2_000, difficulty: 8 });
+        return { token: ch.token, pow: solvePowSync(ch.salt, ch.difficulty) };
+      };
+
+      const msgBefore = await countMessages();
+      try {
+        // Raw bot POST without token/PoW → pretends success, stores nothing, logs redacted line
+        const rawBot = new FormData();
+        rawBot.set('name', 'Shela');
+        rawBot.set('email', 'hello@boostleadgen.com');
+        rawBot.set('subject', 'A note about your website form');
+        rawBot.set('message', boostLeadGenMessage);
+        const rawBotRes = await sendContactMessage(null, rawBot);
+        check('raw bot POST to /contact pretends success and stores nothing', rawBotRes?.ok === true && (await countMessages()) === msgBefore, rawBotRes);
+        check('spam log is redacted (no e-mail or subject in the log)', infoLogs.some((l) => l.includes('[spam] blocked contact submission (invalid_token)')) && !infoLogs.some((l) => l.includes('boostleadgen') || l.includes('website form')), infoLogs);
+
+        // Even with a valid aged token + PoW, digits-only name 249431827 fails validation (never stored)
+        const digitsGuard = agedToken('contact');
+        const digitsFd = new FormData();
+        digitsFd.set(FORM_GUARD_FIELDS.token, digitsGuard.token);
+        digitsFd.set(FORM_GUARD_FIELDS.pow, digitsGuard.pow);
+        digitsFd.set('name', '249431827');
+        digitsFd.set('email', 'hello@boostleadgen.com');
+        digitsFd.set('subject', 'A note about your website form');
+        digitsFd.set('message', boostLeadGenMessage);
+        const digitsRes = await sendContactMessage(null, digitsFd);
+        check('digits-only name «249431827» fails validation and stores nothing', digitsRes?.ok === false && Boolean(digitsRes.fieldErrors?.name) && (await countMessages()) === msgBefore, digitsRes);
+
+        // With valid aged token + PoW + lettered name, boostleadgen content is silently dropped and nonce burned
+        digitsFd.set('name', 'Shela');
+        const contentSpamRes = await sendContactMessage(null, digitsFd);
+        check('boostleadgen pitch with solved PoW is silently dropped and writes no DB row', contentSpamRes?.ok === true && (await countMessages()) === msgBefore, contentSpamRes);
+        // The nonce was burned by the content-spam block, so reusing the same token for a clean message also fails
+        digitsFd.set('name', 'Γιώργος Παπαδόπουλος');
+        digitsFd.set('email', 'giorgos@example.gr');
+        digitsFd.set('subject', 'Λάδι 5W-30');
+        digitsFd.set('message', 'Καλησπέρα, έχετε Castrol Edge 5W-30 σε συσκευασία 4 λίτρων;');
+        const afterSpamReplay = await sendContactMessage(null, digitsFd);
+        check('…and burning the nonce stops the bot from reusing that token', afterSpamReplay?.ok === true && (await countMessages()) === msgBefore);
+
+        // Genuine customer: makes an e-mail typo first, fixes it, and succeeds with the SAME token; replay is dropped
+        const realGuard = agedToken('contact');
+        const realFd = new FormData();
+        realFd.set(FORM_GUARD_FIELDS.token, realGuard.token);
+        realFd.set(FORM_GUARD_FIELDS.pow, realGuard.pow);
+        realFd.set('name', 'Γιώργος Παπαδόπουλος');
+        realFd.set('email', 'not-an-email');
+        realFd.set('subject', 'Λάδι για Yaris');
+        realFd.set('message', 'Καλησπέρα, τι λάδι 0W-20 προτείνετε για Toyota Yaris 2018 βενζίνη;');
+        const typoRes = await sendContactMessage(null, realFd);
+        check('a real customer with a mistyped e-mail gets a normal field error (nonce kept)', typoRes?.ok === false && Boolean(typoRes.fieldErrors?.email) && (await countMessages()) === msgBefore, typoRes);
+        realFd.set('email', 'giorgos@example.gr');
+        const realRes = await sendContactMessage(null, realFd);
+        check('…fixing the typo and re-submitting with the same token saves the message', realRes?.ok === true && (await countMessages()) === msgBefore + 1, realRes);
+        const replayReal = await sendContactMessage(null, realFd);
+        check('…and replaying the same submitted form saves nothing a second time', replayReal?.ok === true && (await countMessages()) === msgBefore + 1);
+
+        // Oil-finder & professionals & launch-signup all enforce the guard too
+        const finderBot = new FormData();
+        finderBot.set('make', 'Toyota'); finderBot.set('model', 'Yaris'); finderBot.set('year', '2018');
+        finderBot.set('cc', '1364'); finderBot.set('power', '90 PS'); finderBot.set('name', 'Νίκος'); finderBot.set('phone', '6900000000');
+        const finderBotRes = await sendVehicleEnquiry(null, finderBot);
+        check('unprotected bot POST to /find-my-oil is silently dropped', finderBotRes?.ok === true && (await countMessages()) === msgBefore + 1);
+        const finderGuard = agedToken('oil-finder');
+        finderBot.set(FORM_GUARD_FIELDS.token, finderGuard.token);
+        finderBot.set(FORM_GUARD_FIELDS.pow, finderGuard.pow);
+        const finderOkRes = await sendVehicleEnquiry(null, finderBot);
+        check('genuine /find-my-oil submission with valid guard is stored', finderOkRes?.ok === true && (await countMessages()) === msgBefore + 2, finderOkRes);
+
+        const sfBefore = (await getSettings()).storefront;
+        await saveSettingsGroup('storefront', { ...sfBefore, b2bPage: true, launchSignup: true, ordersEnabled: false });
+        try {
+          const quoteBot = new FormData();
+          quoteBot.set('business', 'Auto Service'); quoteBot.set('name', 'Κώστας'); quoteBot.set('phone', '6900000000');
+          quoteBot.set('email', 'garage@example.gr'); quoteBot.set('message', 'Θέλουμε προσφορά για βαρέλια 5W-30 C3.');
+          const quoteBotRes = await sendQuoteRequest(null, quoteBot);
+          check('unprotected bot POST to /professionals is silently dropped', quoteBotRes?.ok === true && (await countMessages()) === msgBefore + 2);
+          const quoteGuard = agedToken('quote');
+          quoteBot.set(FORM_GUARD_FIELDS.token, quoteGuard.token);
+          quoteBot.set(FORM_GUARD_FIELDS.pow, quoteGuard.pow);
+          const quoteOkRes = await sendQuoteRequest(null, quoteBot);
+          check('genuine /professionals submission with valid guard is stored', quoteOkRes?.ok === true && (await countMessages()) === msgBefore + 3, quoteOkRes);
+
+          const signupsBefore = await countSignups();
+          const signupBot = new FormData();
+          signupBot.set('email', 'bot-signup@example.invalid');
+          signupBot.set('consent', 'on');
+          const signupBotRes = await signupForLaunch(null, signupBot);
+          check('unprotected bot POST to launch signup is silently dropped', signupBotRes?.ok === true && (await countSignups()) === signupsBefore);
+          const signupGuard = agedToken('launch-signup');
+          signupBot.set(FORM_GUARD_FIELDS.token, signupGuard.token);
+          signupBot.set(FORM_GUARD_FIELDS.pow, signupGuard.pow);
+          const signupOkRes = await signupForLaunch(null, signupBot);
+          check('genuine launch signup with valid guard is stored', signupOkRes?.ok === true && (await countSignups()) === signupsBefore + 1, signupOkRes);
+        } finally {
+          await saveSettingsGroup('storefront', sfBefore);
+        }
+      } finally {
+        console.info = realInfo;
+        requestHeaders.delete('x-forwarded-for');
+      }
+    } finally {
+      if (saved.secret === undefined) delete process.env.AUTH_SECRET; else process.env.AUTH_SECRET = saved.secret;
+      if (saved.data === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = saved.data;
+      if (saved.resend === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = saved.resend;
+      if (saved.smtp === undefined) delete process.env.SMTP_HOST; else process.env.SMTP_HOST = saved.smtp;
+    }
+  }
+
   console.log('package.json');
   {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string>; engines?: { node?: string } };

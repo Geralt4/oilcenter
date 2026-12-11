@@ -84,6 +84,17 @@ export async function clientIp(): Promise<string> {
   return pickClientIp(h.get('x-forwarded-for'), proxyHops(process.env.TRUSTED_PROXY_HOPS), h.get('x-real-ip'));
 }
 
+/** One IPv6 visitor owns a whole /64: count the prefix, or rotating inside it would reset the limit. */
+export function ipKey(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  const full = ip.split('%')[0];
+  const [head, tail = ''] = full.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = full.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return `${groups.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
+
 /**
  * Budgets on top of the per-IP+account keys above. A per-IP+email key stops one attacker hammering ONE account,
  * but password spraying — few tries against MANY e-mails from one machine — would never trip it. Every login

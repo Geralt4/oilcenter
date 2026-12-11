@@ -797,6 +797,7 @@ async function main() {
       check('…and the privacy policy describes the order data it still holds', privacyAfter.text.includes('Εκτέλεση και παράδοση της παραγγελίας'));
 
       // the launch sign-up form is shown on the home page while ordering is closed; it must also be accepted
+      const { contactMessages, launchSignups: launchSignupsTable } = await import('../src/lib/db/schema');
       const visitor = await browser.newContext();
       const visitorPage = await visitor.newPage();
       await visitorPage.goto(`${base}/`);
@@ -805,9 +806,38 @@ async function main() {
       if ((await signup.count()) === 1) {
         await signup.locator('input[name="email"]').fill('e2e-ordering-box@example.invalid');
         await signup.locator('input[name="consent"]').check();
+        // Wait past the anti-spam minimum fill time (1.5 s) before submitting like a real visitor.
+        await delay(1_600);
         await signup.locator('button', { hasText: 'Ειδοποιήστε με' }).click();
-        check('…and accepts an address', await visitorPage.getByText('Ευχαριστούμε!').first().waitFor({ timeout: 20_000 }).then(() => true, () => false));
+        const signupShown = await visitorPage.getByText('Ευχαριστούμε!').first().waitFor({ timeout: 20_000 }).then(() => true, () => false);
+        const savedSignup = await db.select().from(launchSignupsTable).where(eq(launchSignupsTable.email, 'e2e-ordering-box@example.invalid'));
+        check('…and accepts and stores an address', signupShown && savedSignup.length === 1, { signupShown, rows: savedSignup.length });
+        await db.delete(launchSignupsTable).where(eq(launchSignupsTable.email, 'e2e-ordering-box@example.invalid'));
       }
+
+      // Contact form anti-spam end-to-end in a real browser: genuine Greek enquiry is stored; cold-outreach spam is silently dropped.
+      await visitorPage.goto(`${base}/contact`);
+      await visitorPage.locator('#c-name').fill('Δοκιμή Πελάτη');
+      await visitorPage.locator('#c-email').fill('e2e-contact@example.invalid');
+      await visitorPage.locator('#c-subject').fill('Λάδι 5W-30');
+      await visitorPage.locator('#c-message').fill('Καλησπέρα, θα ήθελα να ρωτήσω αν έχετε διαθέσιμο Castrol Edge 5W-30 σε 4 λίτρα.');
+      await delay(2_600);
+      await visitorPage.getByRole('button', { name: 'Αποστολή μηνύματος' }).click();
+      const contactDone = await visitorPage.getByText('Ευχαριστούμε! Λάβαμε το μήνυμά σας').waitFor({ timeout: 20_000 }).then(() => true, () => false);
+      const savedContact = await db.select().from(contactMessages).where(eq(contactMessages.email, 'e2e-contact@example.invalid'));
+      check('a genuine /contact submission solves PoW invisibly and is stored', contactDone && savedContact.length === 1, { contactDone, rows: savedContact.length });
+      await db.delete(contactMessages).where(eq(contactMessages.email, 'e2e-contact@example.invalid'));
+
+      await visitorPage.goto(`${base}/contact`);
+      await visitorPage.locator('#c-name').fill('Shela');
+      await visitorPage.locator('#c-email').fill('hello@boostleadgen.com');
+      await visitorPage.locator('#c-subject').fill('A note about your website form');
+      await visitorPage.locator('#c-message').fill('You are reading this because I just filled in your contact form. Visit https://ultraleadgeneration.com — Unsubscribe here: https://ultraleadgeneration.com/unsubscribe.aspx?d=oilcenter.gr');
+      await delay(2_600);
+      await visitorPage.getByRole('button', { name: 'Αποστολή μηνύματος' }).click();
+      const spamPretend = await visitorPage.getByText('Ευχαριστούμε! Λάβαμε το μήνυμά σας').waitFor({ timeout: 20_000 }).then(() => true, () => false);
+      const savedSpam = await db.select().from(contactMessages).where(eq(contactMessages.email, 'hello@boostleadgen.com'));
+      check('…while a cold-outreach spam submission pretends success and stores nothing', spamPretend && savedSpam.length === 0, { spamPretend, rows: savedSpam.length });
       await visitor.close();
     } finally {
       await saveSettingsGroup('storefront', storefrontBefore);

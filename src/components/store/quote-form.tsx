@@ -2,14 +2,15 @@
 
 import { CircleCheck, LoaderCircle, Send } from 'lucide-react';
 import { sendQuoteRequest, type QuoteState } from '@/app/(store)/professionals/actions';
+import { FormGuardFields, useProtectedForm } from '@/components/store/form-guard';
 import { buttonClass } from '@/components/ui/button';
-import { useKeptForm } from '@/components/ui/use-kept-form';
+import type { FormChallenge } from '@/lib/pow';
 import { BUSINESS_TYPES } from '@/lib/quote';
 
 const optional = <span className="font-normal text-ink-500">(προαιρετικό)</span>;
 
-export function QuoteForm() {
-  const { state, pending, formRef, formAction, onSubmit } = useKeptForm<QuoteState>(sendQuoteRequest, null);
+export function QuoteForm({ challenge, shopPhone }: { challenge: FormChallenge; shopPhone?: string }) {
+  const { state, pending, formRef, formAction, onSubmit, onInteract, challenge: activeChallenge } = useProtectedForm<QuoteState>(sendQuoteRequest, null, challenge);
 
   if (state?.ok) {
     return (
@@ -26,7 +27,7 @@ export function QuoteForm() {
   const error = (name: string) => err(name) && <p className="mt-1.5 text-sm font-medium text-red-600">{err(name)}</p>;
 
   return (
-    <form ref={formRef} action={formAction} onSubmit={onSubmit} className="grid gap-4 sm:grid-cols-2" noValidate>
+    <form ref={formRef} action={formAction} onSubmit={onSubmit} onFocus={onInteract} onInput={onInteract} onPointerDown={onInteract} className="grid gap-4 sm:grid-cols-2" noValidate>
       {state && !state.ok && <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-800 sm:col-span-2">{state.message}</p>}
 
       <div>
@@ -69,10 +70,7 @@ export function QuoteForm() {
         {error('message')}
       </div>
 
-      {/* honeypot */}
-      <div aria-hidden="true" className="absolute -left-[9999px] h-0 w-0 overflow-hidden">
-        <label>Website<input name="website" tabIndex={-1} autoComplete="off" /></label>
-      </div>
+      <FormGuardFields challenge={activeChallenge} shopPhone={shopPhone} />
       <div className="sm:col-span-2">
         <button type="submit" disabled={pending} className={buttonClass({ variant: 'dark', size: 'lg' })}>
           {pending ? <LoaderCircle className="h-5 w-5 animate-spin" /> : <Send className="h-4 w-4" />}
