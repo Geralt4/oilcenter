@@ -330,6 +330,12 @@ export const orders = sqliteTable(
      * pickup, no automatic release (lib/withdrawals.ts). SQL default 0 so an older build can still insert orders.
      */
     withdrawalHold: integer('withdrawal_hold', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * The buyer has been told that the WHOLE payment was refunded: the refund mail of the order page went out, or a declaration
+     * resolved as «Επιστράφηκαν όλα τα χρήματα» queued its notice (lib/refund-mail.ts). Claimed by one conditional UPDATE, so
+     * the two ways cannot both mail the same refund. A partial refund does not set it.
+     */
+    refundNotifiedAt: integer('refund_notified_at', { mode: 'timestamp_ms' }),
     adminNotes: text('admin_notes'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -491,6 +497,8 @@ export const withdrawals = sqliteTable(
     submittedAt: integer('submitted_at', { mode: 'timestamp_ms' }).notNull(),
     outcome: text('outcome').$type<WithdrawalOutcome>(),
     resolutionNote: text('resolution_note'),
+    /** what was refunded, VAT included, for «Επιστράφηκαν όλα / μέρος των χρημάτων»; NULL for every other outcome (and a full refund with no order and no amount typed) */
+    refundCents: integer('refund_cents'),
     resolvedBy: text('resolved_by'),
     resolvedAt: integer('resolved_at', { mode: 'timestamp_ms' }),
   },
@@ -502,7 +510,7 @@ export const withdrawals = sqliteTable(
   ],
 );
 
-export type WithdrawalMailKind = 'receipt' | 'shop_notice' | 'owner_notice';
+export type WithdrawalMailKind = 'receipt' | 'shop_notice' | 'owner_notice' | 'refund_notice';
 
 /**
  * The mails of a withdrawal, kept apart from mail_outbox on purpose: the payment-mail sender (and an older build after a

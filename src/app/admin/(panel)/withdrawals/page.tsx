@@ -29,7 +29,7 @@ export default async function AdminWithdrawalsPage({ searchParams }: { searchPar
   ]);
   const orderIds = [...new Set(rows.map((w) => w.orderId).filter((id): id is number => id !== null))];
   const [orderRows, mailRows] = await Promise.all([
-    orderIds.length ? db.select({ id: orders.id, number: orders.number, status: orders.status, receivedAt: orders.receivedAt }).from(orders).where(inArray(orders.id, orderIds)) : [],
+    orderIds.length ? db.select({ id: orders.id, number: orders.number, status: orders.status, receivedAt: orders.receivedAt, totalCents: orders.totalCents }).from(orders).where(inArray(orders.id, orderIds)) : [],
     rows.length ? db.select().from(withdrawalMails).where(inArray(withdrawalMails.withdrawalId, rows.map((w) => w.id))).orderBy(asc(withdrawalMails.id)) : [],
   ]);
   const total = view === 'open' ? openCount : view === 'done' ? doneCount : failingIds.length;

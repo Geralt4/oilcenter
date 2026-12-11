@@ -6,7 +6,7 @@ import { db } from '@/lib/db';
 import { orderEvents, orders, withdrawalMails, withdrawals, type Order, type OrderStatus, type WithdrawalOutcome, type WithdrawalVerification } from '@/lib/db/schema';
 import type { Executor } from '@/lib/payments/attempts';
 import { safeEqual } from '@/lib/secure-compare';
-import { athensEndOfDayAfter, formatAthensDate } from '@/lib/utils';
+import { athensEndOfDayAfter, formatAthensDate, formatPrice } from '@/lib/utils';
 import { WITHDRAWAL_WINDOW_DAYS } from '@/lib/withdrawal-labels';
 
 /*
@@ -269,19 +269,77 @@ export async function recordWithdrawal(key: string, draft: WithdrawalDraft, cust
 }
 
 // ─── The owner's side ────────────────────────────────────────────────────────
-export async function resolveWithdrawal(id: number, outcome: WithdrawalOutcome, note: string | null, actor: string): Promise<boolean> {
+/** What the declarations of this order have already refunded in part (resolved as «Επιστράφηκε μέρος των χρημάτων»), in cents. */
+export async function partialRefundsCents(orderId: number, exec: Executor = db): Promise<number> {
+  const rows = await exec
+    .select({ cents: withdrawals.refundCents })
+    .from(withdrawals)
+    .where(and(eq(withdrawals.orderId, orderId), eq(withdrawals.outcome, 'refunded_partial')));
+  return rows.reduce((sum, r) => sum + (r.cents ?? 0), 0);
+}
+
+export const REFUND_OUTCOMES: readonly WithdrawalOutcome[] = ['refunded_full', 'refunded_partial'];
+
+export type ResolveResult =
+  | { ok: true; refundMail: 'queued' | 'already_notified' | 'not_asked' | 'none' }
+  | { ok: false; message: string };
+
+/**
+ * The owner has dealt with a declaration. For a refund the amount is kept (required for a part; for «all» it defaults to what
+ * the order still has to give back) and, when `notify`, a refund notice for the buyer is queued in the same transaction: to the
+ * order's address, or to the typed one when there is no order. A full refund mails only once per order: the order page may
+ * already have told the buyer (orders.refundNotifiedAt), and then nothing is queued and the history says why.
+ */
+export async function resolveWithdrawal(
+  id: number,
+  outcome: WithdrawalOutcome,
+  note: string | null,
+  actor: string,
+  refund: { cents: number | null; notify: boolean } = { cents: null, notify: false },
+): Promise<ResolveResult> {
   return db.transaction(async (tx) => {
+    const [w] = await tx.select().from(withdrawals).where(eq(withdrawals.id, id));
+    if (!w || w.resolvedAt) return { ok: false, message: 'Η δήλωση έχει ήδη διεκπεραιωθεί.' };
+    const [order] = w.orderId !== null ? await tx.select().from(orders).where(eq(orders.id, w.orderId)) : [];
+    const isRefund = REFUND_OUTCOMES.includes(outcome);
+    const remaining = order ? Math.max(order.totalCents - (await partialRefundsCents(order.id, tx)), 0) : null;
+    let refundCents: number | null = null;
+    if (isRefund) {
+      if (refund.cents !== null && refund.cents <= 0) return { ok: false, message: 'Το ποσό επιστροφής πρέπει να είναι μεγαλύτερο από 0.' };
+      if (outcome === 'refunded_partial' && refund.cents === null) return { ok: false, message: 'Γράψτε το ποσό που επιστρέψατε.' };
+      if (refund.cents !== null && remaining !== null && refund.cents > remaining) {
+        return { ok: false, message: `Το ποσό είναι μεγαλύτερο από όσο μένει να επιστραφεί για την παραγγελία (${formatPrice(remaining)}).` };
+      }
+      refundCents = refund.cents ?? remaining;
+    }
+
     const [done] = await tx
       .update(withdrawals)
-      .set({ outcome, resolutionNote: note, resolvedBy: actor, resolvedAt: new Date() })
+      .set({ outcome, resolutionNote: note, refundCents, resolvedBy: actor, resolvedAt: new Date() })
       .where(and(eq(withdrawals.id, id), isNull(withdrawals.resolvedAt)))
       .returning({ orderId: withdrawals.orderId, reference: withdrawals.reference });
-    if (!done) return false;
+    if (!done) return { ok: false, message: 'Η δήλωση έχει ήδη διεκπεραιωθεί.' };
+    const amountText = refundCents !== null ? `, ${formatPrice(refundCents)}` : '';
     if (done.orderId !== null) {
-      await tx.insert(orderEvents).values({ orderId: done.orderId, type: 'withdrawal', message: `Η δήλωση υπαναχώρησης ${done.reference} χειρίστηκε: ${OUTCOME_LABELS[outcome]}${note ? ` (${note})` : ''}.`, actor });
+      await tx.insert(orderEvents).values({ orderId: done.orderId, type: 'withdrawal', message: `Η δήλωση υπαναχώρησης ${done.reference} χειρίστηκε: ${OUTCOME_LABELS[outcome]}${amountText}${note ? ` (${note})` : ''}.`, actor });
       await releaseHoldIfResolved(done.orderId, tx);
     }
-    return true;
+
+    if (!isRefund) return { ok: true, refundMail: 'none' };
+    if (!refund.notify) return { ok: true, refundMail: 'not_asked' };
+    if (outcome === 'refunded_full' && order) {
+      const claimed = await tx
+        .update(orders)
+        .set({ refundNotifiedAt: new Date() })
+        .where(and(eq(orders.id, order.id), isNull(orders.refundNotifiedAt)))
+        .returning({ id: orders.id });
+      if (claimed.length === 0) {
+        await tx.insert(orderEvents).values({ orderId: order.id, type: 'email', message: `Δεν στάλθηκε δεύτερο e-mail επιστροφής για τη δήλωση ${done.reference}: ο πελάτης έχει ήδη ενημερωθεί για την επιστροφή όλων των χρημάτων.`, actor });
+        return { ok: true, refundMail: 'already_notified' };
+      }
+    }
+    await tx.insert(withdrawalMails).values({ withdrawalId: id, kind: 'refund_notice', toEmail: order ? order.email : w.email });
+    return { ok: true, refundMail: 'queued' };
   });
 }
 

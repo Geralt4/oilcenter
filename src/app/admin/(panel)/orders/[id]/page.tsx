@@ -166,7 +166,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   </select>
                 </Field>
                 {order.withdrawalHold && <Check name="withdrawalOverride" label="Προχώρησε την παραγγελία παρά τη δήλωση υπαναχώρησης" hint="Μόνο αν ο πελάτης ανακάλεσε τη δήλωση ή συμφωνήσατε κάτι άλλο. Η ακύρωση δεν το χρειάζεται." />}
-                <Check name="notify" label="Ενημέρωση του πελάτη με e-mail" hint="Στέλνεται μόνο όταν αλλάζει η κατάσταση." defaultChecked />
+                <Check name="notify" label="Ενημέρωση του πελάτη με e-mail" hint="Στέλνεται όταν αλλάζει η κατάσταση, και όταν σημειώνετε «Επιστροφή χρημάτων» (με το ποσό)." defaultChecked />
                 <Field label="Παραλαβή από τον πελάτη" hint="Από αυτή τη μέρα μετρούν οι 14 ημέρες υπαναχώρησης. Συμπληρώνεται σήμερα όταν η παραγγελία γίνεται «Ολοκληρώθηκε»· διορθώστε τη αν ο πελάτης την παρέλαβε άλλη μέρα.">
                   <input key={order.receivedAt?.getTime() ?? 'none'} type="date" name="receivedAt" defaultValue={formatAthensDate(order.receivedAt)} max={formatAthensDate(new Date())} className="field tabular" />
                 </Field>

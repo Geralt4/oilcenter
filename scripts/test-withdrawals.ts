@@ -310,6 +310,123 @@ async function main() {
   check('attaching an unmatched declaration links it and holds the open order', attachResult?.ok === true && (await byReference(wU!.reference)).orderId === openForAttach.id && (await orderNow(openForAttach.id)).withdrawalHold === true, attachResult);
   check('…and it cannot be attached twice', (await actions.attachWithdrawal(null, form({ id: String(wU!.id), orderNumber: openForAttach.number })))?.ok === false);
 
+  console.log('Refund mails to the customer');
+  await resetLimits();
+  /** outbox files by name: a new file need not sort last (same millisecond, address in the name) */
+  const outboxFiles = () => {
+    try {
+      return readdirSync(path.join(dir, 'outbox'));
+    } catch {
+      return [];
+    }
+  };
+  const newFiles = (mark: Set<string>) => outboxFiles().filter((f) => !mark.has(f)).map((f) => readFileSync(path.join(dir, 'outbox', f), 'utf8'));
+  const outboxMark = () => new Set(outboxFiles());
+  /** the refund mails written to the outbox since `mark`, as { to, html } */
+  const refundFilesSince = (mark: Set<string>) =>
+    newFiles(mark)
+      .filter((f) => /subject: (Επιστροφή|Μερική επιστροφή) χρημάτων/.test(f))
+      .map((f) => ({ to: /<!-- to: (\S+) \|/.exec(f)?.[1] ?? '', html: f }));
+  const refundForm = (o: { id: number; status: string; paymentStatus: string }, extra: Record<string, string> = {}) =>
+    form({ id: String(o.id), status: o.status, loadedStatus: o.status, paymentStatus: 'refunded', loadedPayment: o.paymentStatus, ...extra });
+  const declareOn = async (o: { id: number; number: string; email: string }) => {
+    await declare(fields({ email: o.email.toLowerCase(), orderNumber: o.number }));
+    await flushAfter();
+    return (await db.select().from(withdrawals).where(eq(withdrawals.orderId, o.id)).orderBy(withdrawals.id)).at(-1)!;
+  };
+
+  // the order page: «Επιστροφή χρημάτων» with «Ενημέρωση του πελάτη»
+  const rf1 = await makeOrder({ status: 'completed', paymentStatus: 'paid', email: 'refund1@example.com', totalCents: 4590 });
+  let mark = outboxMark();
+  const rf1Saved = await actions.updateOrder(null, refundForm(rf1, { notify: 'on' }));
+  const rf1Mails = refundFilesSince(mark);
+  check('order page: marking the payment refunded with «Ενημέρωση» mails the customer, with the amount', rf1Saved?.ok === true && rf1Mails.length === 1 && rf1Mails[0].to === 'refund1@example.com' && rf1Mails[0].html.includes('45,90') && rf1Mails[0].html.includes(rf1.number), [rf1Saved, rf1Mails.map((m) => m.to)]);
+  check('…card: says the money goes back to the card', rf1Mails[0]?.html.includes('στην κάρτα'));
+  check('…the history says it was sent, and the refund is marked as told', (await eventsOf(rf1.id)).some((m) => m.includes('Στάλθηκε ενημέρωση επιστροφής χρημάτων')) && (await orderNow(rf1.id)).refundNotifiedAt !== null);
+
+  const rf2 = await makeOrder({ status: 'completed', paymentStatus: 'paid', email: 'refund2@example.com' });
+  mark = outboxMark();
+  await actions.updateOrder(null, refundForm(rf2));
+  check('…without «Ενημέρωση» nothing is sent', refundFilesSince(mark).length === 0 && (await orderNow(rf2.id)).refundNotifiedAt === null);
+
+  const rf3 = await makeOrder({ status: 'confirmed', paymentStatus: 'paid', email: 'refund3@example.com' });
+  mark = outboxMark();
+  const rf3Saved = await actions.updateOrder(null, refundForm(rf3, { status: 'cancelled', notify: 'on' }));
+  const rf3All = newFiles(mark).filter((f) => f.includes('refund3@example.com'));
+  check('refund + cancel in one save: ONE mail, which says both', rf3Saved?.ok === true && rf3All.length === 1 && rf3All[0].includes('ακυρώθηκε') && /subject: Επιστροφή χρημάτων/.test(rf3All[0]), rf3All.length);
+
+  // a declaration resolved as a partial refund
+  const rp = await makeOrder({ status: 'completed', paymentStatus: 'paid', email: 'partial@example.com', totalCents: 3000 });
+  const wP = await declareOn(rp);
+  const noAmount = await actions.resolveWithdrawal(null, form({ id: String(wP.id), orderId: String(rp.id), outcome: 'refunded_partial', resolutionNote: 'ένα από τα δύο', notifyRefund: 'on' }));
+  check('«μέρος των χρημάτων» needs the amount', noAmount?.ok === false && (await byReference(wP.reference)).resolvedAt === null, noAmount);
+  const badAmount = await actions.resolveWithdrawal(null, form({ id: String(wP.id), orderId: String(rp.id), outcome: 'refunded_partial', resolutionNote: 'x', refundAmount: '12,5,0', notifyRefund: 'on' }));
+  check('…an amount that is not one is refused', badAmount?.ok === false, badAmount);
+  const tooMuch = await actions.resolveWithdrawal(null, form({ id: String(wP.id), orderId: String(rp.id), outcome: 'refunded_partial', resolutionNote: 'x', refundAmount: '30,01', notifyRefund: 'on' }));
+  check('…more than the order total is refused', tooMuch?.ok === false && (await byReference(wP.reference)).resolvedAt === null, tooMuch);
+  mark = outboxMark();
+  const partialDone = await actions.resolveWithdrawal(null, form({ id: String(wP.id), orderId: String(rp.id), outcome: 'refunded_partial', resolutionNote: 'ένα από τα δύο', refundAmount: '12,50', notifyRefund: 'on' }));
+  const partialMails = refundFilesSince(mark);
+  const wPDone = await byReference(wP.reference);
+  check('a partial refund is saved with its amount and mails the customer at once', partialDone?.ok === true && wPDone.refundCents === 1250 && partialMails.length === 1 && partialMails[0].to === 'partial@example.com' && partialMails[0].html.includes('12,50') && partialMails[0].html.includes('μέρος'), [partialDone, wPDone.refundCents, partialMails.length]);
+  check('…the internal note is not in the mail', !partialMails[0]?.html.includes('ένα από τα δύο'));
+  check('…the notice is a queued row, sent, shown with the declaration', (await mailsOf(wP.id)).some((m) => m.kind === 'refund_notice' && m.sentAt !== null && m.toEmail === 'partial@example.com'));
+  check('…a part does not count as «told about the whole refund»', (await orderNow(rp.id)).refundNotifiedAt === null);
+  mark = outboxMark();
+  await actions.updateOrder(null, refundForm(await orderNow(rp.id), { notify: 'on' }));
+  const restMail = refundFilesSince(mark);
+  check('the rest refunded later from the order page: the mail says 17,50 and names the earlier 12,50', restMail.length === 1 && restMail[0].html.includes('17,50') && restMail[0].html.includes('12,50'), restMail.map((m) => m.html.length));
+
+  // a full refund marked on the order page first, then the declaration resolved as «all»: no second mail
+  const rb = await makeOrder({ status: 'completed', paymentStatus: 'paid', email: 'both@example.com', totalCents: 2000 });
+  const wB = await declareOn(rb);
+  await actions.updateOrder(null, refundForm(await orderNow(rb.id), { notify: 'on' }));
+  mark = outboxMark();
+  const bothDone = await actions.resolveWithdrawal(null, form({ id: String(wB.id), orderId: String(rb.id), outcome: 'refunded_full', notifyRefund: 'on' }));
+  check('order page first, declaration «all» second: no second mail, and the owner is told why', bothDone?.ok === true && refundFilesSince(mark).length === 0 && !(await mailsOf(wB.id)).some((m) => m.kind === 'refund_notice') && /ήδη ενημερωθεί/.test(bothDone?.message ?? ''), bothDone);
+  check('…the amount defaults to the order total', (await byReference(wB.reference)).refundCents === 2000);
+
+  // the other way round: the declaration first, then the order page
+  const rr = await makeOrder({ status: 'completed', paymentStatus: 'paid', email: 'reverse@example.com', totalCents: 2500 });
+  const wR = await declareOn(rr);
+  mark = outboxMark();
+  await actions.resolveWithdrawal(null, form({ id: String(wR.id), orderId: String(rr.id), outcome: 'refunded_full', notifyRefund: 'on' }));
+  const fullFirst = refundFilesSince(mark);
+  check('declaration «all» first: one mail with the order total', fullFirst.length === 1 && fullFirst[0].to === 'reverse@example.com' && fullFirst[0].html.includes('25,00'), fullFirst.length);
+  mark = outboxMark();
+  await actions.updateOrder(null, refundForm(await orderNow(rr.id), { notify: 'on' }));
+  check('…then «Επιστροφή χρημάτων» on the order page sends nothing more, and the history says why', refundFilesSince(mark).length === 0 && (await eventsOf(rr.id)).some((m) => m.includes('Δεν στάλθηκε δεύτερο e-mail επιστροφής')));
+
+  // no e-mail asked; an outcome that is not a refund keeps no amount; an unmatched declaration goes to the typed address
+  const rq = await makeOrder({ status: 'completed', paymentStatus: 'paid', email: 'quiet@example.com' });
+  const wQ = await declareOn(rq);
+  await actions.resolveWithdrawal(null, form({ id: String(wQ.id), orderId: String(rq.id), outcome: 'refunded_full' }));
+  check('«Ενημέρωση» unticked on the declaration: no refund notice', !(await mailsOf(wQ.id)).some((m) => m.kind === 'refund_notice') && (await orderNow(rq.id)).refundNotifiedAt === null);
+  const rn = await makeOrder({ status: 'completed', paymentStatus: 'paid', email: 'noteligible@example.com' });
+  const wN = await declareOn(rn);
+  await actions.resolveWithdrawal(null, form({ id: String(wN.id), orderId: String(rn.id), outcome: 'not_eligible', resolutionNote: 'μετά τις 14 ημέρες', refundAmount: '5', notifyRefund: 'on' }));
+  check('an outcome that is not a refund keeps no amount and mails nothing', (await byReference(wN.reference)).refundCents === null && !(await mailsOf(wN.id)).some((m) => m.kind === 'refund_notice'));
+  await resetLimits();
+  const loose = await declare(fields({ email: 'loose@example.com', purchaseDescription: 'λάδι 4L από το κατάστημα' }));
+  await flushAfter();
+  const wL = loose.confirmed.ok ? await byReference(loose.confirmed.reference) : null;
+  mark = outboxMark();
+  await actions.resolveWithdrawal(null, form({ id: String(wL!.id), orderId: '', outcome: 'refunded_full', notifyRefund: 'on' }));
+  const looseMail = refundFilesSince(mark);
+  check('an unmatched declaration: the notice goes to the typed address, names the declaration, no amount invented', looseMail.length === 1 && looseMail[0].to === 'loose@example.com' && looseMail[0].html.includes(wL!.reference) && !looseMail[0].html.includes('Ποσό επιστροφής'), looseMail.length);
+
+  // a failed order-page refund mail gives the claim back, so the declaration can still tell the buyer
+  const rfail = await makeOrder({ status: 'completed', paymentStatus: 'paid', email: 'failmail@example.com' });
+  const fetchBefore = globalThis.fetch;
+  process.env.RESEND_API_KEY = 're_test_failing';
+  process.env.MAIL_FROM = 'Oil Center <no-reply@oilcenter.gr>';
+  globalThis.fetch = (async () => new Response('{"message":"service down"}', { status: 503 })) as typeof fetch;
+  const failSave = await actions.updateOrder(null, refundForm(rfail, { notify: 'on' }));
+  globalThis.fetch = fetchBefore;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.MAIL_FROM;
+  check('a refund mail that fails: the save still succeeds, the history says ΑΠΟΤΥΧΙΑ, the refund is not marked as told', failSave?.ok === true && (await orderNow(rfail.id)).paymentStatus === 'refunded' && (await orderNow(rfail.id)).refundNotifiedAt === null && (await eventsOf(rfail.id)).some((m) => m.includes('ΑΠΟΤΥΧΙΑ αποστολής e-mail επιστροφής')));
+
   console.log('Mail failures are visible at once and retried');
   await resetLimits();
   const realFetch = globalThis.fetch;
