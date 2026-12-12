@@ -194,7 +194,7 @@ function detailsBlock(order: OrderWithItems): string {
 </tr></table>${order.notes ? `<p style="margin:16px 0 0;font-size:14px;"><strong>Σχόλια:</strong> ${esc(order.notes)}</p>` : ''}`;
 }
 
-const orderUrl = (order: OrderWithItems) => `${siteUrl()}/order/${order.number}?t=${order.accessToken}`;
+const orderUrl = (order: Pick<OrderWithItems, 'number' | 'accessToken'>) => `${siteUrl()}/order/${order.number}?t=${order.accessToken}`;
 
 /**
  * The way out of the purchase, in every order mail to the buyer: a plain link to the public withdrawal page (never the order's
@@ -276,6 +276,13 @@ export function orderStatusMail(order: OrderWithItems, settings: ShopSettings): 
   };
   const body = `<p style="margin:0;font-size:15px;line-height:1.6;">Γεια σας ${esc(order.firstName)}, ${messages[order.status] ?? `η κατάσταση της παραγγελίας σας άλλαξε σε «${ORDER_STATUS_LABELS[order.status]}».`}</p>${itemsTable(order)}${order.isTest || order.status === 'cancelled' ? '' : withdrawLine()}${button(orderUrl(order), 'Προβολή παραγγελίας')}`;
   return { to: order.email, subject: `Παραγγελία ${order.number}: ${ORDER_STATUS_LABELS[order.status]}`, html: layout(shop, ORDER_STATUS_LABELS[order.status], body), replyTo: shop.email || undefined };
+}
+
+/** Sent from the public order look-up (/order-status) instead of redirecting directly to the secret URL. */
+export function orderLinkMail(order: Pick<OrderWithItems, 'number' | 'accessToken' | 'email' | 'firstName'>, settings: ShopSettings): Mail {
+  const { shop } = settings;
+  const body = `<p style="margin:0;font-size:15px;line-height:1.6;">Γεια σας ${esc(order.firstName)}, ζητήσατε τον σύνδεσμο για την παραγγελία σας <strong>${esc(order.number)}</strong>. Πατήστε το κουμπί παρακάτω για να δείτε την κατάσταση και τα στοιχεία της.</p><p style="margin:14px 0 0;font-size:14px;line-height:1.6;color:#59616f;">Αν δεν το ζητήσατε εσείς, αγνοήστε αυτό το μήνυμα — δεν άλλαξε τίποτα στην παραγγελία σας.</p>${button(orderUrl(order), 'Προβολή παραγγελίας')}`;
+  return { to: order.email, subject: `Ο σύνδεσμος της παραγγελίας σας ${order.number} — Oil Center`, html: layout(shop, `Παραγγελία ${order.number}`, body), replyTo: shop.email || undefined };
 }
 
 // ─── Withdrawal (Art. 3za Law 2251/1994): receipt to the buyer, notice to the shop, notice to the order's own address ───

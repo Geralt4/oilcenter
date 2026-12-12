@@ -20,16 +20,35 @@ async function main() {
   // Set BEFORE importing: the flag is read per call, but every module here should see the restricted deployment.
   process.env.COMMERCE_ENABLED = 'false';
   dir = await cloneDatabase('oc-sec-');
-  // Stub next/headers so route handlers calling clientIp() / getAdmin() work outside a Next.js request scope.
+  // Stub request-scoped Next APIs before importing app modules: clientIp() / getAdmin() in route handlers and actions,
+  // redirect() and after() for the order-lookup action. Each case sets its own client address in the header map.
   const requestHeaders = new Map<string, string>();
   const headersPath = require.resolve('next/headers');
   require.cache[headersPath] = {
     id: headersPath, filename: headersPath, loaded: true,
     exports: {
       headers: async () => ({ get: (name: string) => requestHeaders.get(name.toLowerCase()) ?? null }),
-      cookies: async () => ({ get: () => undefined }),
+      cookies: async () => ({ get: () => undefined, set: () => undefined, delete: () => undefined }),
     },
   } as unknown as NodeJS.Module;
+  class TestRedirect extends Error {
+    constructor(public readonly url: string) {
+      super(`REDIRECT:${url}`);
+    }
+  }
+  const navPath = require.resolve('next/navigation');
+  require.cache[navPath] = {
+    id: navPath, filename: navPath, loaded: true,
+    exports: { redirect: (url: string): never => { throw new TestRedirect(url); } },
+  } as unknown as NodeJS.Module;
+  const afterTasks: Array<() => unknown> = [];
+  await import('next/server');
+  (require.cache[require.resolve('next/server')]!.exports as { after: unknown }).after = (task: () => unknown) => {
+    afterTasks.push(task);
+  };
+  const flushAfter = async () => {
+    while (afterTasks.length) await afterTasks.shift()!();
+  };
   const { eq, sql } = await import('drizzle-orm');
   const { client, db } = await import('../src/lib/db');
   const { orders } = await import('../src/lib/db/schema');
@@ -1272,6 +1291,177 @@ async function main() {
     const afterOk = await totals();
     const sizes = catalogue.products.reduce((n, p) => n + p.variants.length, 0);
     check('--force with a good catalogue replaces it completely', ok.status === 0 && afterOk[0] === catalogue.products.length && afterOk[1] === sizes, [ok.status, afterOk, ok.stderr.slice(0, 200)]);
+  }
+
+  console.log('Order look-up (/order-status)');
+  {
+    const { orderEvents } = await import('../src/lib/db/schema');
+    const { lookupOrder } = await import('../src/app/(store)/order-status/actions');
+    const saved = {
+      commerce: process.env.COMMERCE_ENABLED,
+      data: process.env.DATA_DIR,
+      resend: process.env.RESEND_API_KEY,
+      smtp: process.env.SMTP_HOST,
+      smtpPort: process.env.SMTP_PORT,
+      site: process.env.SITE_URL,
+    };
+    const outboxDir = path.join(dir, 'lookup-mail', 'outbox');
+    const listMail = async () => (await readdir(outboxDir).catch(() => [] as string[])).sort();
+    const runLookup = async (ip: string, number: string, email: string): Promise<string> => {
+      requestHeaders.set('x-forwarded-for', ip);
+      const fd = new FormData();
+      fd.set('number', number);
+      fd.set('email', email);
+      try {
+        await lookupOrder(fd);
+        return '';
+      } catch (err) {
+        if (err instanceof TestRedirect) return err.url;
+        throw err;
+      }
+    };
+
+    try {
+      process.env.DATA_DIR = path.join(dir, 'lookup-mail');
+      process.env.SITE_URL = 'https://www.oilcenter.gr';
+      delete process.env.RESEND_API_KEY;
+      delete process.env.SMTP_HOST;
+
+      const secretToken = 'secret-lookup-token-xyz-99100';
+      const [lookupOrderRow] = await db
+        .insert(orders)
+        .values({
+          number: 'OC-99100', email: 'lookup.buyer@example.gr', phone: '6900000000', firstName: 'Νίκος', lastName: 'Πελάτης',
+          street: 'Οδός 1', city: 'Θεσσαλονίκη', postalCode: '54624', docType: 'receipt',
+          shippingMethod: 'courier', paymentMethod: 'card', paymentStatus: 'pending', status: 'pending',
+          subtotalCents: 1000, shippingCents: 390, codFeeCents: 0, discountCents: 0, totalCents: 1390, totalWeightGrams: 1000,
+          accessToken: secretToken, isTest: false,
+        })
+        .returning({ id: orders.id });
+
+      // Catalogue-mode guard still holds while COMMERCE_ENABLED=false.
+      process.env.COMMERCE_ENABLED = 'false';
+      const closedLoc = await runLookup('198.51.100.50', 'OC-99100', 'lookup.buyer@example.gr');
+      check('with COMMERCE_ENABLED=false the look-up redirects home and queues no mail', closedLoc === '/' && afterTasks.length === 0, closedLoc);
+
+      // Enable commerce: a real order already exists in DB, so accountsAvailable() is true.
+      process.env.COMMERCE_ENABLED = 'true';
+
+      // Matching look-up (with whitespace and mixed case): never redirects to /order/... and never leaks the token.
+      const matchLoc = await runLookup('198.51.100.10', '  oc-99100 ', ' Lookup.Buyer@Example.GR ');
+      check('a matching look-up does not redirect to /order/... and never reveals the token', matchLoc === '/order-status?sent=1' && !matchLoc.includes('/order/') && !matchLoc.includes(secretToken), matchLoc);
+      check('…mail sending is deferred via after() so a match does not wait on the mail server', afterTasks.length === 1 && (await listMail()).length === 0, { queued: afterTasks.length });
+      await flushAfter();
+      const sentFiles = await listMail();
+      const mailText = sentFiles.length === 1 ? readFileSync(path.join(outboxDir, sentFiles[0]), 'utf8') : '';
+      check(
+        '…exactly one mail is sent to the order address with the secret link',
+        sentFiles.length === 1 &&
+          mailText.includes('<!-- to: lookup.buyer@example.gr | subject: Ο σύνδεσμος της παραγγελίας σας OC-99100 — Oil Center -->') &&
+          mailText.includes(`https://www.oilcenter.gr/order/OC-99100?t=${secretToken}`),
+        sentFiles,
+      );
+      const matchEvents = await db.select().from(orderEvents).where(eq(orderEvents.orderId, lookupOrderRow.id));
+      check(
+        '…and one email event is recorded on the order timeline',
+        matchEvents.length === 1 &&
+          matchEvents[0].type === 'email' &&
+          matchEvents[0].message === 'Στάλθηκε ο σύνδεσμος της παραγγελίας στο lookup.buyer@example.gr (αναζήτηση από τη σελίδα «Η παραγγελία μου»).',
+        matchEvents,
+      );
+
+      // Non-matching look-ups (wrong order number, wrong e-mail, unknown pair): identical redirect, zero mails, zero events.
+      const eventsBeforeMiss = (await db.select().from(orderEvents)).length;
+      const wrongNumber = await runLookup('198.51.100.11', 'OC-99999', 'lookup.buyer@example.gr');
+      const wrongEmail = await runLookup('198.51.100.12', 'OC-99100', 'stranger@example.gr');
+      const unknownBoth = await runLookup('198.51.100.13', 'OC-88888', 'nobody@example.gr');
+      check('matching and non-matching look-ups produce the exact same redirect', wrongNumber === matchLoc && wrongEmail === matchLoc && unknownBoth === matchLoc, [wrongNumber, wrongEmail, unknownBoth]);
+      check('…and non-matching look-ups queue no mail', afterTasks.length === 0, afterTasks.length);
+      await flushAfter();
+      check('…still only the single earlier mail in the outbox', (await listMail()).length === 1, await listMail());
+      check('…and non-matching look-ups add no event to any order', (await db.select().from(orderEvents)).length === eventsBeforeMiss);
+
+      // Failed mail send: sendMail returns false → failure event is recorded on the order timeline.
+      const [failOrderRow] = await db
+        .insert(orders)
+        .values({
+          number: 'OC-99102', email: 'failmail.buyer@example.gr', phone: '6900000000', firstName: 'Κώστας', lastName: 'Δοκιμή',
+          street: 'Οδός 3', city: 'Θεσσαλονίκη', postalCode: '54624', docType: 'receipt',
+          shippingMethod: 'courier', paymentMethod: 'card', paymentStatus: 'pending', status: 'pending',
+          subtotalCents: 1000, shippingCents: 390, codFeeCents: 0, discountCents: 0, totalCents: 1390, totalWeightGrams: 1000,
+          accessToken: 'secret-lookup-token-fail-99102', isTest: false,
+        })
+        .returning({ id: orders.id });
+      process.env.SMTP_HOST = '127.0.0.1';
+      process.env.SMTP_PORT = '1'; // nothing listens there: connection refused immediately so sendMail returns false
+      const realError = console.error;
+      console.error = () => undefined;
+      try {
+        await runLookup('198.51.100.30', 'OC-99102', 'failmail.buyer@example.gr');
+        await flushAfter();
+      } finally {
+        console.error = realError;
+        delete process.env.SMTP_HOST;
+        delete process.env.SMTP_PORT;
+      }
+      const failEvents = await db.select().from(orderEvents).where(eq(orderEvents.orderId, failOrderRow.id));
+      check(
+        'when sendMail fails, a failure email event is recorded on the order timeline',
+        failEvents.length === 1 &&
+          failEvents[0].type === 'email' &&
+          failEvents[0].message === 'ΑΠΟΤΥΧΙΑ αποστολής του συνδέσμου της παραγγελίας στο failmail.buyer@example.gr.',
+        failEvents,
+      );
+
+      // Per-e-mail limit (3 per hour) kicks in across different IPs, keyed on the normalised e-mail.
+      await db.insert(orders).values({
+        number: 'OC-99101', email: 'ratelimit.buyer@example.gr', phone: '6900000000', firstName: 'Μαρία', lastName: 'Δοκιμή',
+        street: 'Οδός 2', city: 'Θεσσαλονίκη', postalCode: '54624', docType: 'receipt',
+        shippingMethod: 'courier', paymentMethod: 'card', paymentStatus: 'pending', status: 'pending',
+        subtotalCents: 1000, shippingCents: 390, codFeeCents: 0, discountCents: 0, totalCents: 1390, totalWeightGrams: 1000,
+        accessToken: 'secret-lookup-token-rl-99101', isTest: false,
+      });
+      const rl1 = await runLookup('198.51.100.21', 'OC-99101', '  RateLimit.Buyer@Example.GR  ');
+      const rl2 = await runLookup('198.51.100.22', 'OC-99101', 'ratelimit.buyer@example.gr');
+      const rl3 = await runLookup('198.51.100.23', 'OC-99101', 'RATELIMIT.BUYER@example.gr');
+      await flushAfter();
+      const mailsBefore4th = (await listMail()).length;
+      const rl4 = await runLookup('198.51.100.24', 'OC-99101', 'ratelimit.buyer@example.gr');
+      check('the per-e-mail limit allows 3 look-ups across different IPs and blocks the 4th with ?error=rate', rl1 === '/order-status?sent=1' && rl2 === '/order-status?sent=1' && rl3 === '/order-status?sent=1' && rl4 === '/order-status?error=rate', [rl1, rl2, rl3, rl4]);
+      check('…and the rate-limited 4th look-up queues no mail', afterTasks.length === 0 && (await listMail()).length === mailsBefore4th, { queued: afterTasks.length });
+      const otherAddrSameIp = await runLookup('198.51.100.24', 'OC-99999', 'fresh.address@example.gr');
+      check('…while a different e-mail from that same IP is still allowed', otherAddrSameIp === '/order-status?sent=1', otherAddrSameIp);
+
+      // Per-IP limit (8 per 10 min) still holds across distinct e-mails.
+      const ipResults: string[] = [];
+      for (let i = 1; i <= 8; i++) ipResults.push(await runLookup('198.51.100.99', 'OC-99999', `ip-burst-${i}@example.gr`));
+      const ip9th = await runLookup('198.51.100.99', 'OC-99999', 'ip-burst-9@example.gr');
+      check('the per-IP limit still blocks the 9th look-up from one IP even with fresh e-mails', ipResults.every((r) => r === '/order-status?sent=1') && ip9th === '/order-status?error=rate', { ipResults, ip9th });
+
+      // Page copy: neutral confirmation on ?sent=1, rate-limit error on ?error=rate, no notfound branch, accurate failed-payment text.
+      const pageSrc = readFileSync('src/app/(store)/order-status/page.tsx', 'utf8');
+      check(
+        'the /order-status page shows the neutral e-mail confirmation and has no notfound branch',
+        pageSrc.includes('sent === \'1\'') &&
+          pageSrc.includes('Αν υπάρχει παραγγελία με αυτά τα στοιχεία, θα λάβετε σε λίγα λεπτά e-mail με τον σύνδεσμό της.') &&
+          pageSrc.includes('error === \'rate\'') &&
+          !pageSrc.includes('notfound') &&
+          !pageSrc.includes('βρείτε την παραγγελία σας παρακάτω και πατήστε «Πληρωμή με κάρτα»'),
+      );
+    } finally {
+      await flushAfter();
+      for (const [key, value] of [
+        ['COMMERCE_ENABLED', saved.commerce],
+        ['DATA_DIR', saved.data],
+        ['RESEND_API_KEY', saved.resend],
+        ['SMTP_HOST', saved.smtp],
+        ['SMTP_PORT', saved.smtpPort],
+        ['SITE_URL', saved.site],
+      ] as const) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+      requestHeaders.delete('x-forwarded-for');
+    }
   }
 
   console.log('Public form anti-spam guard');

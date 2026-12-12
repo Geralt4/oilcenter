@@ -220,6 +220,23 @@ async function main() {
     };
     const refOf = (page: Page) => new URL(page.url()).searchParams.get('ref') ?? '';
     const onFakeCheckout = (url: URL) => url.toString().startsWith(`${fake.baseUrl}/web/checkout?`);
+    /** Submits /order-status, confirms it stays there with ?sent=1, and returns the secret link e-mailed to the buyer. */
+    const requestOrderLink = async (page: Page, number: string, email: string): Promise<string> => {
+      const before = snapshot();
+      await page.locator('#number').fill(number);
+      await page.locator('#email').fill(email);
+      await page.getByRole('button', { name: 'Αποστολή συνδέσμου' }).click();
+      await page.waitForURL((url) => url.pathname === '/order-status' && url.searchParams.get('sent') === '1', { timeout: 30_000 });
+      for (let i = 0; i < 40; i++) {
+        const mail = mailsSince(before).find((m) => m.to === email && m.subject.startsWith(`Ο σύνδεσμος της παραγγελίας σας ${number}`));
+        if (mail) {
+          const html = readFileSync(path.join(outbox, mail.file), 'utf8');
+          return html.match(/href="([^"]*\/order\/[^"]+)"/)?.[1]?.replace(/&amp;/g, '&') ?? '';
+        }
+        await delay(250);
+      }
+      return '';
+    };
 
     // ── S1 ─────────────────────────────────────────────────────────────────────
     const s1 = async () => {
@@ -305,11 +322,10 @@ async function main() {
         await page.waitForURL((url) => url.pathname === '/order-status', { timeout: 30_000 });
         check('a failed payment sends the buyer to the lookup page with ?payment=failed', page.url().includes('/order-status?payment=failed'), page.url());
 
-        await page.locator('#number').fill(placed.number);
-        await page.locator('#email').fill(placed.email);
-        await page.getByRole('button', { name: 'Αναζήτηση παραγγελίας' }).click();
-        await page.waitForURL((url) => url.pathname.startsWith('/order/'), { timeout: 30_000 });
-        check('the lookup shows the unpaid card payment', await alertShows(page, 'Εκκρεμεί η πληρωμή με κάρτα'));
+        const orderLink = await requestOrderLink(page, placed.number, placed.email);
+        check('the lookup stays on /order-status?sent=1 and e-mails the order link', page.url().includes('/order-status?sent=1') && orderLink.includes(`/order/${placed.number}?t=`), { url: page.url(), orderLink });
+        await page.goto(orderLink);
+        check('the lookup link opens the unpaid card payment', await alertShows(page, 'Εκκρεμεί η πληρωμή με κάρτα'));
         const retry = page.getByRole('button', { name: 'Πληρωμή με κάρτα' });
         check('the order page offers the card retry', await retry.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false));
 
@@ -340,10 +356,8 @@ async function main() {
         const placed = await orderByRef(refA);
 
         await page.goto(`${base}/order-status`);
-        await page.locator('#number').fill(placed.number);
-        await page.locator('#email').fill(placed.email);
-        await page.getByRole('button', { name: 'Αναζήτηση παραγγελίας' }).click();
-        await page.waitForURL((url) => url.pathname.startsWith('/order/'), { timeout: 30_000 });
+        const orderLink = await requestOrderLink(page, placed.number, placed.email);
+        await page.goto(orderLink);
         await page.getByRole('button', { name: 'Πληρωμή με κάρτα' }).click();
         await page.waitForURL(onFakeCheckout, { timeout: 30_000 });
         const refB = refOf(page);
