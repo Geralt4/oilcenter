@@ -159,10 +159,17 @@ export async function deliverPendingMail(filter: { orderId?: number; unmatchedId
   }
 }
 
-/** How many payment mails were given up in the last GIVEN_UP_WINDOW_DAYS days (shown on the admin dashboard checklist). */
+/**
+ * How many payment mails of ORDERS were given up in the last GIVEN_UP_WINDOW_DAYS days and never sent (the dashboard checklist).
+ * The same rows the «?mail=failed» order list shows and «Επαναποστολή e-mail» resends. A given-up alert about a payment that
+ * matches no order is left out: it has no order to open, and the payment itself stays in the dashboard's problem box.
+ */
 export async function countGivenUpMails(): Promise<number> {
   const since = new Date(Date.now() - GIVEN_UP_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  const [row] = await db.select({ n: count() }).from(mailOutbox).where(and(isNotNull(mailOutbox.givenUpAt), gte(mailOutbox.givenUpAt, since)));
+  const [row] = await db
+    .select({ n: count() })
+    .from(mailOutbox)
+    .where(and(isNotNull(mailOutbox.orderId), isNotNull(mailOutbox.givenUpAt), isNull(mailOutbox.sentAt), gte(mailOutbox.givenUpAt, since)));
   return row?.n ?? 0;
 }
 

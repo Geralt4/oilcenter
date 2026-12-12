@@ -1457,6 +1457,10 @@ async function main() {
       const before = await countGivenUpMails();
       await db.update(mailOutbox).set({ givenUpAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000) }).where(eq(mailOutbox.orderId, q4.id));
       check('…and one given up more than 30 days ago is not', (await countGivenUpMails()) === before - 1, [before, await countGivenUpMails()]);
+      // an alert about a payment that matches no order cannot be listed or resent from an order: it is not counted
+      const countBeforeUnmatched = await countGivenUpMails();
+      await db.insert(mailOutbox).values({ kind: 'unmatched_payment', orderId: null, attempts: 27, givenUpAt: new Date() });
+      check('a given-up alert for a payment with no order is not counted (no order to resend it from)', (await countGivenUpMails()) === countBeforeUnmatched, [countBeforeUnmatched, await countGivenUpMails()]);
     }
 
     console.log('  A deleted and recreated coupon');
