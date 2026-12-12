@@ -1515,11 +1515,12 @@ async function main() {
     const pending = (await stateOf()).secret;
     check('while the enrolment is pending, starting again without the password is refused and keeps the secret', (await begin({})) === '/admin/settings?mfa=password' && (await stateOf()).secret === pending);
 
-    // with an ACTIVE factor the code is what counts (unchanged): the password alone is not enough to swap the authenticator
+    // an ACTIVE factor is never replaced by starting again: the owner turns it off first (current code, all sessions end)
     const active = newTotpSecret();
     await db.update(adminUsers).set({ totpSecret: active, totpConfirmedAt: new Date(), totpLastStep: null }).where(eq(adminUsers.id, me.id));
-    check('with an active factor the password alone does not replace the authenticator', (await begin({ currentPassword: enrolPw })) === '/admin/settings?mfa=wrong' && (await stateOf()).secret === active);
-    check('…a current code does', (await begin({ totp: totpFor(active, enrolEmail).generate() })) === null && (await stateOf()).secret !== active && (await stateOf()).confirmedAt === null);
+    check('with an active factor the password does not replace the authenticator', (await begin({ currentPassword: enrolPw })) === '/admin/settings?mfa=active' && (await stateOf()).secret === active);
+    const activeBefore = await stateOf();
+    check('…neither does a current code: 2FA stays on with the same secret', (await begin({ totp: totpFor(active, enrolEmail).generate() })) === '/admin/settings?mfa=active' && (await stateOf()).secret === active && (await stateOf()).confirmedAt?.getTime() === activeBefore.confirmedAt?.getTime());
 
     // the existing limit (8 attempts in 15 minutes) also covers guessing the password
     await db.update(adminUsers).set({ totpSecret: null, totpConfirmedAt: null, totpLastStep: null }).where(eq(adminUsers.id, me.id));

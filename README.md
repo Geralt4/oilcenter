@@ -201,7 +201,8 @@ What the deployment-level protections do and where they live — read together w
 - **Admin two-step verification (TOTP):** Admin → Ρυθμίσεις → «Επαλήθευση δύο βημάτων» enrolls an authenticator app
   (QR code). Once confirmed, every admin login also requires the 6-digit code; each code is **single-use** (its time step
   is burned in the database, so replay inside the 30 s window fails), and separate limits guard guessing the code (5 wrong codes per address and 10 per account, per 15 minutes; the account cap is only reachable with the right password). Turning
-  it off or replacing it requires a current code, and both changes revoke all sessions. Lost phone:
+  it off requires a current code and revokes all sessions; to move to another app, turn it off and enrol again (an active
+  factor is never replaced in place). Lost phone:
   `npm run admin:reset-mfa -- <email>` on the server (also signs every session out), or — for the *other* administrator —
   the «Επαναφορά 2FA» button under «Διαχειριστές». No recovery-code list by design.
 - **Re-authentication for sensitive admin changes:** adding/removing administrators, resetting a colleague's 2FA and

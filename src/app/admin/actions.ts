@@ -138,10 +138,11 @@ export async function loginAdmin(_prev: AdminFormState, fd: FormData): Promise<A
 
 // ─── Admin second factor (TOTP) ─────────────────────────────────────────────
 /**
- * Step 1: create (or replace) an unconfirmed secret. The owner scans the QR on the settings page.
- * Starting needs proof that the person at the keyboard is the account's owner, not just whoever holds the session cookie: the
- * current code while a factor is active, the current PASSWORD while there is none (the identity confirmation cannot be used
- * here: it needs a factor, and a factor is what is being created).
+ * Step 1: create (or replace a pending) unconfirmed secret. The owner scans the QR on the settings page.
+ * Starting needs the current PASSWORD, so that the person at the keyboard is the account's owner, not just whoever holds the
+ * session cookie (the identity confirmation cannot be used here: it needs a factor, and a factor is what is being created).
+ * An ACTIVE factor is never replaced here: the owner turns it off first (disableTotp: current code, all sessions end) and
+ * enrols again.
  */
 export async function beginTotpEnrollment(fd: FormData): Promise<void> {
   const me = await requireAdmin();
@@ -150,11 +151,11 @@ export async function beginTotpEnrollment(fd: FormData): Promise<void> {
   const limited = await rateLimit(`mfa-start:${await clientIp()}:${me.id}`, 8, 15 * 60 * 1000);
   if (!limited.ok) redirect('/admin/settings?mfa=rate');
   const [row] = await db.select({ secret: adminUsers.totpSecret, confirmedAt: adminUsers.totpConfirmedAt, passwordHash: adminUsers.passwordHash }).from(adminUsers).where(eq(adminUsers.id, me.id));
-  if (row?.confirmedAt) {
-    // Replacing an ACTIVE secret silently would let a stolen session swap in its own authenticator. Require a
-    // current code first (the UI only offers "enable" when nothing is active; this guards direct action calls).
-    if (!row.secret || !(await consumeTotp(me.id, row.secret, me.email, str(fd, 'totp')))) redirect('/admin/settings?mfa=wrong');
-  } else if (!row || !(await verifyPassword(String(fd.get('currentPassword') ?? ''), row.passwordHash))) {
+  // Replacing an ACTIVE secret here would switch 2FA off at once while the old sessions and the identity confirmation stay
+  // valid, and leave it off if the new code is never confirmed. The UI only offers "enable" when nothing is active; this
+  // guards direct action calls.
+  if (row?.confirmedAt) redirect('/admin/settings?mfa=active');
+  if (!row || !(await verifyPassword(String(fd.get('currentPassword') ?? ''), row.passwordHash))) {
     // No factor yet: a stolen session must not be able to enrol its own authenticator without the password
     redirect('/admin/settings?mfa=password');
   }
