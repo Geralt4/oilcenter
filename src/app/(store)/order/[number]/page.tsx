@@ -58,7 +58,7 @@ export default async function OrderPage({ params, searchParams }: Props) {
   // What the thank-you box may say about the confirmation e-mail. A card order's mail is queued with the payment (so ask the queue);
   // any other order's was sent while placing it, and a failure comes back as mail=0.
   const mailState: ConfirmationMailState = !justPlaced ? 'none' : order.paymentMethod === 'card' ? await confirmationMailState(order.id) : sp.mail === '0' ? 'failed' : 'sent';
-  const paymentProblem = sp.payment === 'failed' || sp.payment === 'cancelled';
+  const paymentProblem = sp.payment === 'failed';
   // placeOrder cancelled the order because the card payment could not even be started (nothing was charged): it says so
   // and sends the buyer back to the checkout, where the cart is still filled. No retry button: the order is cancelled.
   const cardUnavailable = sp.payment === 'unavailable' && order.paymentMethod === 'card' && order.status === 'cancelled' && order.paymentStatus === 'pending';

@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import { LegalShell, OrdersNotOpenNotice } from '@/components/store/legal-shell';
 import { VivaLogo } from '@/components/store/viva-logo';
-import { shopCardProvider } from '@/lib/payments';
 import { courierRateCents } from '@/lib/pricing';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
@@ -45,14 +44,12 @@ export default async function ShippingPaymentsPage() {
       <h2>Τρόποι πληρωμής</h2>
       <ul>
         {payments.cod && <li><strong>Αντικαταβολή:</strong> πληρώνετε στον courier κατά την παράδοση{shipping.codFeeCents > 0 ? <>, με επιβάρυνση {formatPrice(shipping.codFeeCents)}</> : null}.</li>}
-        {payments.card && (shopCardProvider() === 'viva' ? (
+        {payments.card && (
           <li>
             <strong>Πιστωτική / χρεωστική κάρτα:</strong> η πληρωμή γίνεται στην ασφαλή σελίδα πληρωμών της Viva.com. Δεν βλέπουμε και δεν αποθηκεύουμε τα στοιχεία της κάρτας σας.
             <VivaLogo className="mt-2 block" />
           </li>
-        ) : (
-          <li><strong>Πιστωτική / χρεωστική κάρτα:</strong> η πληρωμή γίνεται σε ασφαλές περιβάλλον πιστοποιημένου παρόχου πληρωμών. Δεν βλέπουμε και δεν αποθηκεύουμε τα στοιχεία της κάρτας σας.</li>
-        ))}
+        )}
         {payments.bankTransfer && <li><strong>Τραπεζική κατάθεση:</strong> τα στοιχεία του λογαριασμού αποστέλλονται με το e-mail επιβεβαίωσης. Η παραγγελία αποστέλλεται μόλις επιβεβαιωθεί η κατάθεση. {BANK_TRANSFER_EXPIRY_GENERAL} Τυχόν έξοδα εμβάσματος βαρύνουν τον πελάτη.</li>}
         {payments.payInStore && <li><strong>Πληρωμή στο κατάστημα:</strong> για παραγγελίες που παραλαμβάνετε οι ίδιοι.</li>}
       </ul>

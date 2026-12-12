@@ -69,7 +69,7 @@ async function main() {
 
   let cardThrew = false;
   try {
-    await startCardPayment({ id: 1, number: 'OC-00001', accessToken: 'x', totalCents: 1000, email: 'a@b.gr', firstName: 'Α', lastName: 'Β', phone: '69' });
+    await startCardPayment({ number: 'OC-00001', totalCents: 1000, email: 'a@b.gr', firstName: 'Α', lastName: 'Β', phone: '69' });
   } catch {
     cardThrew = true;
   }

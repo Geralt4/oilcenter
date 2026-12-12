@@ -22,7 +22,6 @@ delete process.env.COMMERCE_ENABLED;
 // keep the mail path offline: no Resend / SMTP, and the outbox goes into the temp dir
 delete process.env.RESEND_API_KEY;
 delete process.env.SMTP_HOST;
-delete process.env.STRIPE_SECRET_KEY;
 
 let dir = '';
 let failures = 0;

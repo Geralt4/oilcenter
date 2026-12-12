@@ -127,7 +127,6 @@ async function main() {
       VIVA_TEST_BASE_URL: fake.baseUrl,
       RESEND_API_KEY: '',
       SMTP_HOST: '',
-      STRIPE_SECRET_KEY: '',
       ORDERS_NOTIFY_EMAIL: 'owner@example.invalid',
       SITE_PASSWORD: '',
       B2_KEY_ID: '',

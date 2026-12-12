@@ -118,7 +118,7 @@ export const SHIPPING_LABELS: Record<ShippingMethod, string> = {
   pickup: 'Παραλαβή από το κατάστημα',
 };
 
-/** Smallest amount the card gateways accept (Viva 0,30 €, Stripe 0,50 €): below it a card checkout can never be paid. */
+/** Smallest card payment the shop takes. Viva accepts from 0,30 €; 0,50 € keeps a margin. Below it a card checkout can never be paid. */
 export const CARD_MIN_CENTS = 50;
 
 /** Which payment methods make sense for a delivery method, given what the owner has switched on. */
