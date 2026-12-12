@@ -10,13 +10,15 @@ import { db } from '@/lib/db';
  * take the last slot, and SQLite serialises the writes.
  *
  * Fixed windows allow a burst of up to 2× the limit around a window boundary; that is the deliberate
- * trade for a single atomic statement. Every caller here uses windows of 60 minutes or less (the longest is the
- * failed-password counter below), and the attempt budget is low enough that the boundary burst is not meaningful.
+ * trade for a single atomic statement. Most callers use windows of 60 minutes or less; the longest is the 24-hour
+ * per-address cap on withdrawal receipts. The attempt budgets are low enough that the boundary burst is not meaningful.
  *
  * Keys are hashed before storage: the table never contains an IP address or an e-mail address.
  */
 
-const SWEEP_AGE_MS = 2 * 60 * 60 * 1000; // every caller uses windows <= 60 min
+// A row is swept only once it is older than the LONGEST window in use (24 h, withdraw-to:<email>). Sweeping sooner resets
+// that caller's counter mid-window: a 2-hour age once let the 5-a-day receipt cap reach about 60 a day.
+const SWEEP_AGE_MS = 25 * 60 * 60 * 1000;
 let lastSweep = 0;
 
 export type LimitResult = { ok: boolean; retryAfterSec: number };
