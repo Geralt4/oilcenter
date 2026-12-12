@@ -769,6 +769,33 @@ async function main() {
     } finally {
       await ctx.close();
     }
+
+    console.log('Product page shipping line');
+    // The courier line follows the cart's rule: no «free over 60 €» promise for a size heavier than the free-shipping cap.
+    await db
+      .insert(settings)
+      .values({ key: 'shipping', value: DEFAULT_SETTINGS.shipping })
+      .onConflictDoUpdate({ target: settings.key, set: { value: DEFAULT_SETTINGS.shipping, updatedAt: new Date() } });
+    const courierLine = async () => {
+      const shot = await newPage();
+      try {
+        await shot.page.goto(`${base}/product/${pick.slug}`);
+        const item = shot.page.locator('li').filter({ hasText: 'Αποστολή με courier' }).first();
+        await item.waitFor({ timeout: 20_000 });
+        return ((await item.textContent()) ?? '').replace(/\s+/g, ' ');
+      } finally {
+        await shot.ctx.close();
+      }
+    };
+    await db.update(variants).set({ weightGrams: 19_000, priceCents: 7_590 }).where(eq(variants.id, pick.variantId));
+    const heavy = await courierLine();
+    check('a 19 kg size over the threshold shows a shipping fee and no «Δωρεάν άνω των» promise', heavy.includes('Μεταφορικά') && !heavy.includes('Δωρεάν άνω των'), heavy);
+    await db.update(variants).set({ weightGrams: 1_000, priceCents: 2_000 }).where(eq(variants.id, pick.variantId));
+    const light = await courierLine();
+    check('a light size under the threshold still shows the «Δωρεάν άνω των» hint', light.includes('Δωρεάν άνω των'), light);
+    await db.update(variants).set({ weightGrams: 1_000, priceCents: 7_000 }).where(eq(variants.id, pick.variantId));
+    const free = await courierLine();
+    check('a light size over the threshold ships free', free.includes('Δωρεάν μεταφορικά για αυτή την ποσότητα'), free);
   } finally {
     await browser?.close().catch(() => undefined);
     if (server && server.exitCode === null) {

@@ -8,7 +8,7 @@ import { QuantityStepper } from '@/components/store/quantity-stepper';
 import { useStoreConfig } from '@/components/store/store-context';
 import { AVAILABILITY_HINTS, AVAILABILITY_HINTS_IN_STORE, AVAILABILITY_LABELS, AVAILABILITY_TONE, type Availability } from '@/lib/availability';
 import { useCart, useHydrated, useWishlist } from '@/lib/cart-store';
-import { courierRateCents } from '@/lib/pricing';
+import { computeTotals } from '@/lib/pricing';
 import { cn, formatPrice, formatWeight, telHref } from '@/lib/utils';
 
 export type ViewVariant = {
@@ -59,7 +59,9 @@ export function ProductView({ product, images, variants, initialVariantId }: Pro
   const lineWeight = variant.weightGrams * quantity;
   const { shipping } = config;
   const hints = config.canOrder ? AVAILABILITY_HINTS : AVAILABILITY_HINTS_IN_STORE;
-  const freeShipping = shipping.freeOverCents > 0 && lineTotal >= shipping.freeOverCents && (shipping.freeMaxWeightKg <= 0 || lineWeight <= shipping.freeMaxWeightKg * 1000);
+  // the cart's own rule (threshold, weight cap), so this line never promises what the cart will not give
+  const courier = computeTotals({ subtotalCents: lineTotal, weightGrams: lineWeight, shippingMethod: 'courier', paymentMethod: null, shipping, vatRate: 0 });
+  const freeShipping = courier.freeShipping;
 
   const selectVariant = (v: ViewVariant) => {
     setVariantId(v.id);
@@ -219,8 +221,8 @@ export function ProductView({ product, images, variants, initialVariantId }: Pro
               <span>
                 <strong className="font-semibold text-ink-900">Αποστολή με courier · {shipping.deliveryEstimate}</strong>
                 <span className="block text-ink-600">
-                  {freeShipping ? 'Δωρεάν μεταφορικά για αυτή την ποσότητα.' : <>Μεταφορικά <span className="tabular">{formatPrice(courierRateCents(lineWeight, shipping))}</span> ({formatWeight(lineWeight)}).</>}
-                  {shipping.freeOverCents > 0 && !freeShipping && <> Δωρεάν άνω των <span className="tabular">{formatPrice(shipping.freeOverCents)}</span>.</>}
+                  {freeShipping ? 'Δωρεάν μεταφορικά για αυτή την ποσότητα.' : <>Μεταφορικά <span className="tabular">{formatPrice(courier.shippingCents)}</span> ({formatWeight(lineWeight)}).</>}
+                  {courier.freeShippingRemainingCents !== null && <> Δωρεάν άνω των <span className="tabular">{formatPrice(shipping.freeOverCents)}</span>.</>}
                 </span>
               </span>
             </li>
