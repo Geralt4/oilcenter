@@ -218,24 +218,6 @@ export default async function HomePage() {
         </section>
       )}
 
-      {/* ── Brands ───────────────────────────────────────────────────────── */}
-      <section className="container-page pt-16">
-        <h2 className="display text-3xl sm:text-4xl">Οι μάρκες μας</h2>
-        <ul className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-          {brands.filter((b) => b.isFeatured).map((b) => (
-            <li key={b.id}>
-              <Link href={`/brand/${b.slug}`} className="flex h-20 flex-col items-center justify-center rounded-2xl border border-line bg-white px-3 text-center shadow-tile transition-[box-shadow,border-color,transform] hover:-translate-y-0.5 hover:border-oil-400 hover:shadow-lift">
-                <span className="font-display text-xl font-extrabold tracking-tight text-ink-900">{b.name}</span>
-                <span className="text-xs text-ink-500">{b.productCount} προϊόντα</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-        <p className="mt-4 text-sm text-ink-500">
-          <Link href="/brands" className="font-semibold text-ink-800 underline underline-offset-4 hover:text-ink-950">Δείτε όλες τις μάρκες</Link>
-        </p>
-      </section>
-
       {/* ── Online orders: not yet — leave an e-mail (Admin → Ρυθμίσεις → «Ειδοποιήστε με…») ── */}
       {!selling && storefront.launchSignup && (
         <section className="container-page pt-16">
