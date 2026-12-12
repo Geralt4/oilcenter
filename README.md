@@ -28,7 +28,7 @@ Admin login = `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `.env.local`. Change the pas
 | `npm run db:generate` | create a new migration after editing `src/lib/db/schema.ts` |
 | `npm run admin:create -- <email> <password> [name]` | add an admin or reset a password |
 | `npm run catalog:build` | rebuild `catalog/catalog.json` + `public/catalog/*.webp` from the client's photos |
-| `npm run test:orders` | order logic, incl. availability and payment outcomes, the confirmation-mail state the order page reads, the checkout's length limits, the footer's service line and the Stripe return link with its per-address limit (runs on a throwaway snapshot of the DB) — 355 checks |
+| `npm run test:orders` | order logic, incl. availability and payment outcomes, the confirmation-mail state the order page reads, the checkout's length limits, and the footer's service line (runs on a throwaway snapshot of the DB) — 324 checks |
 | `npm run test:viva` | Viva adapter with a mocked `fetch`: create, return, webhook, pending payments, timeouts, IP allow-list, unmatched payments — 228 checks |
 | `npm run test:admin` | admin actions: prices and CSV round trip, sales, coupons, orders and payment review, categories, product sizes, IBANs, the settings behind the identity confirmation, a password change with 2FA, a sign-in crossed by each change that ends the sessions of an account, customer and admin sign-in and password-reset limits, given-up payment mails, registration and account activation, products with history kept, `create-admin`, `skroutz-prices --force`, and the data patches (a failing one, their order, a retry giving the result of a clean run, the dashboard record, the copied Google texts, the dead safety data sheet link and the «Ανταλλακτικά» categories) — 466 checks |
 | `npm run test:withdrawals` | the withdrawal function: the signed review step, the stored statement, replays and the limit, matching (link, account, number + e-mail, none), the hold against payments, releases and admin moves, the receipt date and the 14 days across a clock change, the mails and their retries, the per-address and site-wide limits, detaching a wrong match, the deadline moved past weekends and Greek holidays — 78 checks |
@@ -126,7 +126,7 @@ in "Before going live" above and in [`VIVA.md`](VIVA.md) section 10.
 1. **Enable 2FA** on the owner's admin account: *Ρυθμίσεις → «Επαλήθευση δύο βημάτων (2FA)» → «Ενεργοποίηση»* (it asks
    for the current password), scan the QR code, type the code. Without 2FA the identity confirmation in step 2 cannot be
    given, and without that, switching demo mode off, changing the shop e-mail, changing the IBAN (step 3) and opening
-   ordering (step 8) are refused.
+   ordering (step 7) are refused.
 2. **Confirm identity:** *Ρυθμίσεις → «Επιβεβαίωση ταυτότητας»* (password + the 2FA code). It lasts 5 minutes, for that
    session only.
 3. **Set the IBAN** in *Τρόποι πληρωμής* and save while the confirmation is valid. It is needed if bank transfer is
@@ -143,15 +143,11 @@ in "Before going live" above and in [`VIVA.md`](VIVA.md) section 10.
    `COMMERCE_ENABLED=false`; (5) **then** register the webhook and press «Verify» (it is answered with 503 while commerce
    is off, so registering it earlier fails). If card payments are not offered at launch, still remove
    `COMMERCE_ENABLED=false`: while it is set the site takes no orders, whatever the settings say.
-7. **Check the Stripe return route.** With `COMMERCE_ENABLED=false` removed (step 6), request
-   `/api/payments/stripe/return?session_id=cs_test_invalid` on the live site. It must redirect to `/order-status`
-   (a bad session must not reach an order page or answer 500). While commerce is off it answers 503, which is
-   correct for catalogue mode.
-8. **Open ordering:** confirm identity again if more than 5 minutes have passed since step 2, then *Ρυθμίσεις →
+7. **Open ordering:** confirm identity again if more than 5 minutes have passed since step 2, then *Ρυθμίσεις →
    «Λειτουργία καταστήματος» → «Το κατάστημα δέχεται online παραγγελίες»*, and save.
-8b. **Check the withdrawal function:** `SITE_PASSWORD` is not set; open `/withdraw` in a private window, submit a
-   declaration for the test order of step 9 and check the receipt arrives. Then mark it handled in *Υπαναχωρήσεις*.
-9. **Place one real small order and refund it** (VIVA.md section 10, step 7). Refund it in Viva's dashboard (the app has
+7b. **Check the withdrawal function:** `SITE_PASSWORD` is not set; open `/withdraw` in a private window, submit a
+   declaration for the test order of step 8 and check the receipt arrives. Then mark it handled in *Υπαναχωρήσεις*.
+8. **Place one real small order and refund it** (VIVA.md section 10, step 7). Refund it in Viva's dashboard (the app has
    no refund button) and mark the order «Επιστροφή χρημάτων». Check that the customer's confirmation e-mail and the
    shop's notice arrive.
 
@@ -362,8 +358,8 @@ the patch id is new, so add a new `2026-…` patch entry rather than editing the
 
 ## Card payments
 
-Two adapters are included; a provider switches on as soon as its keys are present (Viva wins if both are set).
-**Neither has been exercised against a real merchant account yet — run a full sandbox payment before going live.**
+Card payments go through Viva; they switch on as soon as the Viva keys are present.
+**It has not been exercised against a real merchant account yet — run a full sandbox payment before going live.**
 
 **Viva (viva.com) Smart Checkout** — the usual choice for Greek shops.
 Set `VIVA_ENV=demo|live`, `VIVA_CLIENT_ID`, `VIVA_CLIENT_SECRET`, `VIVA_SOURCE_CODE` (+ `VIVA_MERCHANT_ID`, `VIVA_API_KEY`
@@ -385,10 +381,7 @@ ignores when `VIVA_ENV=live` and that the startup check refuses to boot with. Un
 the owner's attention show on the admin dashboard («Πληρωμές που θέλουν έλεγχο»). `VIVA-OWNER.md` is the Greek message for
 the shop owner about opening the Viva account.
 
-**Stripe Checkout** — set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`; webhook endpoint
-`{SITE_URL}/api/payments/stripe/webhook`, events `checkout.session.completed`, `checkout.session.async_payment_succeeded` and `checkout.session.async_payment_failed` (the last two matter only for delayed methods such as SEPA: without them an order whose bank payment fails stays «σε επεξεργασία» until the owner cancels it).
-
-Both flows re-verify the payment server-side with the provider's API (the browser redirect is never trusted), check the
+The return and the webhook both re-verify the payment server-side with Viva's API (the browser redirect is never trusted), check the
 paid amount against the order total, and are idempotent, so a return + webhook for the same payment settles it once.
 
 ## How it is put together
