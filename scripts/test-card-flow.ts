@@ -505,6 +505,11 @@ async function main() {
         check('a pending payment ends on the lookup page with ?payment=pending', page.url().includes('/order-status?payment=pending'), page.url());
         const shown = await page.getByRole('status').filter({ hasText: 'Η πληρωμή σας βρίσκεται σε επεξεργασία' }).first().waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
         check("the page says 'Η πληρωμή σας βρίσκεται σε επεξεργασία'", shown);
+        // the order page itself, opened later from the e-mail link: it reads the pending payment from the database
+        await page.goto(`${base}/order/${placed.number}?t=${placed.accessToken}`);
+        const banner = await page.getByRole('status').filter({ hasText: 'Η πληρωμή σας βρίσκεται σε επεξεργασία' }).first().waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
+        check('the order page shows the payment as being processed', banner);
+        check('…and offers no card retry while it settles', (await page.getByRole('button', { name: 'Πληρωμή με κάρτα' }).count()) === 0 && (await page.getByText('Εκκρεμεί η πληρωμή με κάρτα').count()) === 0);
         const after = await orderByNumber(placed.number);
         check('the order stays unpaid', after.paymentStatus !== 'paid', after.paymentStatus);
       } finally {

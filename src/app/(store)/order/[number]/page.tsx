@@ -17,6 +17,7 @@ import { safeEqual } from '@/lib/secure-compare';
 import { confirmationMailState, type ConfirmationMailState } from '@/lib/payments/mail-delivery';
 import { formatIban } from '@/lib/iban';
 import { cardProvider } from '@/lib/payments';
+import { hasProcessingPayment } from '@/lib/payments/attempts';
 import { PAYMENT_LABELS, SHIPPING_LABELS } from '@/lib/pricing';
 import { fullAddress, mapsDirectionsUrl } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
@@ -61,8 +62,9 @@ export default async function OrderPage({ params, searchParams }: Props) {
   // placeOrder cancelled the order because the card payment could not even be started (nothing was charged): it says so
   // and sends the buyer back to the checkout, where the cart is still filled. No retry button: the order is cancelled.
   const cardUnavailable = sp.payment === 'unavailable' && order.paymentMethod === 'card' && order.status === 'cancelled' && order.paymentStatus === 'pending';
-  // the gateway took the payment but has not settled it yet (e.g. SEPA Debit): no retry button, or the buyer pays twice
-  const paymentProcessing = sp.payment === 'pending';
+  // the gateway took the payment but has not settled it yet (e.g. IRIS): no retry button, or the buyer pays twice. Read from the
+  // stored attempt: the return routes send the buyer to /order-status, so this page never gets a ?payment=pending of its own.
+  const paymentProcessing = order.paymentMethod === 'card' && (await hasProcessingPayment(order.id));
   // only a payment that is still open asks for a card: a REFUNDED order must not offer to be paid again
   const unpaidCard = order.paymentMethod === 'card' && (order.paymentStatus === 'pending' || order.paymentStatus === 'failed') && order.status !== 'cancelled';
   // a flagged unpaid order may already have been charged (wrong amount / currency): it waits for the owner, never for a new payment
