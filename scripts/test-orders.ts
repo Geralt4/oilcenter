@@ -884,6 +884,32 @@ async function main() {
     check('a repeat of the same payment → already_paid', (await recordPayment(mp.id, mpInfo)) === 'already_paid');
     check('…and writes no new event', (await manualEvents()).length === 1, (await manualEvents()).length);
 
+    // Marked paid by hand, then a gateway payment that cannot be that money, or arrives after the owner cancelled the order.
+    const { mailOutbox: outboxTable } = await import('../src/lib/db/schema');
+    const queuedKinds = async (orderId: number) => (await db.select({ kind: outboxTable.kind }).from(outboxTable).where(eq(outboxTable.orderId, orderId))).map((r) => r.kind).sort();
+    const mw = await newCard();
+    await recordPaymentAttempt(mw.id, { provider: 'viva', ref: 'R-MAN-W' });
+    await db.update(orders).set({ paymentStatus: 'paid', paidAt: new Date() }).where(eq(orders.id, mw.id));
+    check('a wrong amount on an order marked paid by hand → amount_mismatch', (await recordPayment(mw.id, { provider: 'viva', ref: 'T-MAN-W', amountCents: mw.totalCents + 100, attemptRef: 'R-MAN-W' })) === 'amount_mismatch');
+    const mwRow = await row(mw.id);
+    check('…the wrong payment is not attached to the order', mwRow.paymentTransactionId === null, mwRow.paymentTransactionId);
+    check("…the attempt becomes 'mismatch' and the order is flagged", (await attemptByRef('R-MAN-W'))?.status === 'mismatch' && mwRow.paymentFlag === 'review', [await attemptByRef('R-MAN-W'), mwRow.paymentFlag]);
+    check('…only the owner is mailed, no «thank you» to the buyer', JSON.stringify(await queuedKinds(mw.id)) === JSON.stringify(['payment_alert']), await queuedKinds(mw.id));
+    const mu = await newCard();
+    await recordPaymentAttempt(mu.id, { provider: 'viva', ref: 'R-MAN-U' });
+    await db.update(orders).set({ paymentStatus: 'paid', paidAt: new Date() }).where(eq(orders.id, mu.id));
+    check('a payment in another currency on an order marked paid by hand → currency_mismatch', (await recordPayment(mu.id, { provider: 'viva', ref: 'T-MAN-U', amountCents: mu.totalCents, currency: 'USD', attemptRef: 'R-MAN-U' })) === 'currency_mismatch');
+    check('…and it is not attached to the order', (await row(mu.id)).paymentTransactionId === null, (await row(mu.id)).paymentTransactionId);
+    const mc = await newCard();
+    await recordPaymentAttempt(mc.id, { provider: 'viva', ref: 'R-MAN-C' });
+    await db.update(orders).set({ paymentStatus: 'paid', paidAt: new Date(), status: 'cancelled' }).where(eq(orders.id, mc.id));
+    check('a payment on an order marked paid by hand and then cancelled → late_cancelled', (await recordPayment(mc.id, { provider: 'viva', ref: 'T-MAN-C', amountCents: mc.totalCents, attemptRef: 'R-MAN-C' })) === 'late_cancelled');
+    const mcRow = await row(mc.id);
+    check('…the order stays cancelled and flagged, with the payment reference kept', mcRow.status === 'cancelled' && mcRow.paymentFlag === 'review' && mcRow.paymentTransactionId === 'T-MAN-C', [mcRow.status, mcRow.paymentFlag, mcRow.paymentTransactionId]);
+    check('…only the owner is mailed, no «thank you» to the buyer', JSON.stringify(await queuedKinds(mc.id)) === JSON.stringify(['payment_alert']), await queuedKinds(mc.id));
+    const mcEvents = (await eventsOf(mc.id)).filter((e) => e.message.includes('ακυρωμένη'));
+    check('…the timeline says it was marked paid by hand and is cancelled (one event)', mcEvents.length === 1 && mcEvents[0].message.includes('ΠΡΟΣΟΧΗ'), mcEvents.map((e) => e.message));
+
     console.log('  Refunded by hand, then paid');
     const mr = await newCard();
     await recordPaymentAttempt(mr.id, { provider: 'viva', ref: 'R-MR-1' });
