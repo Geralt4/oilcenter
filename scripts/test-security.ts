@@ -1330,6 +1330,11 @@ async function main() {
           ipKey('2001:0db8:0001:0002:abcd:ef01:2345:6789') === '2001:db8:1:2::/64' &&
           ipKey('2001:db8:1:3::1') !== '2001:db8:1:2::/64',
       );
+      check(
+        'ipKey counts an IPv4 address in IPv6 form (::ffff:…) as that IPv4 address, not as one /64 for every IPv4 visitor',
+        ipKey('::ffff:203.0.113.5') === '203.0.113.5' && ipKey('::FFFF:198.51.100.7') === '198.51.100.7' && ipKey('::ffff:203.0.113.5') !== ipKey('::ffff:198.51.100.7'),
+        [ipKey('::ffff:203.0.113.5'), ipKey('::ffff:198.51.100.7')],
+      );
 
       // 3. Challenge verification layers (honeypot, token, timing, PoW, expiry refresh, single-use nonce)
       const t0 = 1_770_000_000_000;

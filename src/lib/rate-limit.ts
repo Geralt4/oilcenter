@@ -86,8 +86,13 @@ export async function clientIp(): Promise<string> {
   return pickClientIp(h.get('x-forwarded-for'), proxyHops(process.env.TRUSTED_PROXY_HOPS), h.get('x-real-ip'));
 }
 
-/** One IPv6 visitor owns a whole /64: count the prefix, or rotating inside it would reset the limit. */
+/**
+ * One IPv6 visitor owns a whole /64: count the prefix, or rotating inside it would reset the limit. An IPv4 address written in
+ * IPv6 form (::ffff:203.0.113.5, as a dual-stack proxy may pass it on) is that IPv4 address, not a /64 shared by every IPv4 visitor.
+ */
 export function ipKey(ip: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip.trim());
+  if (mapped) return mapped[1];
   if (!ip.includes(':')) return ip;
   const full = ip.split('%')[0];
   const [head, tail = ''] = full.split('::');

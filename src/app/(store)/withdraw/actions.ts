@@ -2,7 +2,7 @@
 
 import { after } from 'next/server';
 import { getCustomer } from '@/lib/auth/session';
-import { clientIp, rateLimit } from '@/lib/rate-limit';
+import { clientIp, ipKey, rateLimit } from '@/lib/rate-limit';
 import { formatDateTimeSeconds } from '@/lib/utils';
 import { deliverPendingWithdrawalMail } from '@/lib/withdrawal-mail';
 import { findBySubmissionKey, recordWithdrawal, reviewKeyOf, signReview, verifyReview, WithdrawalInputSchema, type WithdrawalSource } from '@/lib/withdrawals';
@@ -24,17 +24,6 @@ export type ConfirmResult =
   | { ok: false; message: string; expired?: boolean; limited?: boolean };
 
 const FIELD_NAMES: Array<keyof WithdrawalFields> = ['fullName', 'email', 'orderNumber', 'purchaseDescription', 'note'];
-
-/** One IPv6 visitor owns a whole /64: count the prefix, or rotating inside it would reset the limit. */
-function ipKey(ip: string): string {
-  if (!ip.includes(':')) return ip;
-  const full = ip.split('%')[0];
-  const [head, tail = ''] = full.split('::');
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  const groups = full.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
-  return `${groups.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':')}::/64`;
-}
 
 const LIMITED = 'Η δήλωσή σας ΔΕΝ καταχωρήθηκε ακόμη: δοκιμάστε ξανά αργότερα ή στείλτε μας την ίδια δήλωση με e-mail ή τηλεφωνικά.';
 
