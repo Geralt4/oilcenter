@@ -8,7 +8,7 @@
  * built from scratch (nothing is inherited from the shell) and mail lands in the throwaway DATA_DIR/outbox.
  * Playwright's browser binary is detected from the standard cache; set CHROMIUM_PATH to override it.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -253,6 +253,10 @@ async function main() {
         check('exactly one customer confirmation mail', confirmations.length === 1, mails.map((mail) => mail.subject));
         check('exactly one owner mail "Νέα παραγγελία"', ownerNew.length === 1, mails.map((mail) => mail.subject));
         check('that mail says the card payment is awaited', ownerNew.length === 1 && ownerNew[0]!.subject.endsWith('ΑΝΑΜΕΝΕΤΑΙ ΠΛΗΡΩΜΗ ΜΕ ΚΑΡΤΑ'), ownerNew.map((mail) => mail.subject));
+        // the buyer is sent to the payment page first; the shop's notice follows, so a slow mail service cannot hold the buyer back
+        const redirected = events.find((event) => event.message.startsWith('Ο πελάτης μεταφέρθηκε στη σελίδα πληρωμής'));
+        const ownerWritten = ownerNew.length === 1 ? statSync(path.join(outbox, ownerNew[0]!.file)).mtimeMs : 0;
+        check('…and it is written after the buyer was sent to the payment page', Boolean(redirected) && ownerWritten >= redirected!.createdAt.getTime(), [redirected?.createdAt, ownerWritten]);
         const ownerPaid = mails.filter((mail) => mail.subject.startsWith('Πληρώθηκε με κάρτα:'));
         check('exactly one owner mail "Πληρώθηκε με κάρτα:"', ownerPaid.length === 1, mails.map((mail) => mail.subject));
 
@@ -505,6 +509,11 @@ async function main() {
         check('a pending payment ends on the lookup page with ?payment=pending', page.url().includes('/order-status?payment=pending'), page.url());
         const shown = await page.getByRole('status').filter({ hasText: 'Η πληρωμή σας βρίσκεται σε επεξεργασία' }).first().waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
         check("the page says 'Η πληρωμή σας βρίσκεται σε επεξεργασία'", shown);
+        // the order page itself, opened later from the e-mail link: it reads the pending payment from the database
+        await page.goto(`${base}/order/${placed.number}?t=${placed.accessToken}`);
+        const banner = await page.getByRole('status').filter({ hasText: 'Η πληρωμή σας βρίσκεται σε επεξεργασία' }).first().waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
+        check('the order page shows the payment as being processed', banner);
+        check('…and offers no card retry while it settles', (await page.getByRole('button', { name: 'Πληρωμή με κάρτα' }).count()) === 0 && (await page.getByText('Εκκρεμεί η πληρωμή με κάρτα').count()) === 0);
         const after = await orderByNumber(placed.number);
         check('the order stays unpaid', after.paymentStatus !== 'paid', after.paymentStatus);
       } finally {
@@ -627,6 +636,8 @@ async function main() {
         await button.waitFor({ timeout: 20_000 });
         check('opening the link (twice) shows the activation button and activates nothing yet', link.startsWith(`${base}/activate?token=`) && (await verifiedAt()) === null, link);
         check('…the page sends no Referer and is kept out of search engines', firstVisit?.headers()['referrer-policy'] === 'no-referrer' && (await page.locator('meta[name="robots"]').getAttribute('content'))?.includes('noindex') === true && (await page.locator('meta[name="referrer"]').getAttribute('content')) === 'no-referrer', firstVisit?.headers()['referrer-policy']);
+        const resetPage = await page.request.get(`${base}/reset-password?token=not-a-real-token`, { maxRedirects: 0 });
+        check('the password-reset page (its link carries a token too) sends no Referer either', resetPage.headers()['referrer-policy'] === 'no-referrer', [resetPage.status(), resetPage.headers()['referrer-policy']]);
         const legacy = await page.request.get(`${base}/api/account/activate?token=${encodeURIComponent(new URL(link || base).searchParams.get('token') ?? '')}`, { maxRedirects: 0 });
         check('…and the address of the first mails only forwards to the page, spending nothing', legacy.status() === 303 && (legacy.headers().location ?? '').endsWith(`/activate?token=${encodeURIComponent(new URL(link || base).searchParams.get('token') ?? '')}`) && (await verifiedAt()) === null, legacy.status());
         await button.click();
@@ -764,6 +775,33 @@ async function main() {
     } finally {
       await ctx.close();
     }
+
+    console.log('Product page shipping line');
+    // The courier line follows the cart's rule: no «free over 60 €» promise for a size heavier than the free-shipping cap.
+    await db
+      .insert(settings)
+      .values({ key: 'shipping', value: DEFAULT_SETTINGS.shipping })
+      .onConflictDoUpdate({ target: settings.key, set: { value: DEFAULT_SETTINGS.shipping, updatedAt: new Date() } });
+    const courierLine = async () => {
+      const shot = await newPage();
+      try {
+        await shot.page.goto(`${base}/product/${pick.slug}`);
+        const item = shot.page.locator('li').filter({ hasText: 'Αποστολή με courier' }).first();
+        await item.waitFor({ timeout: 20_000 });
+        return ((await item.textContent()) ?? '').replace(/\s+/g, ' ');
+      } finally {
+        await shot.ctx.close();
+      }
+    };
+    await db.update(variants).set({ weightGrams: 19_000, priceCents: 7_590 }).where(eq(variants.id, pick.variantId));
+    const heavy = await courierLine();
+    check('a 19 kg size over the threshold shows a shipping fee and no «Δωρεάν άνω των» promise', heavy.includes('Μεταφορικά') && !heavy.includes('Δωρεάν άνω των'), heavy);
+    await db.update(variants).set({ weightGrams: 1_000, priceCents: 2_000 }).where(eq(variants.id, pick.variantId));
+    const light = await courierLine();
+    check('a light size under the threshold still shows the «Δωρεάν άνω των» hint', light.includes('Δωρεάν άνω των'), light);
+    await db.update(variants).set({ weightGrams: 1_000, priceCents: 7_000 }).where(eq(variants.id, pick.variantId));
+    const free = await courierLine();
+    check('a light size over the threshold ships free', free.includes('Δωρεάν μεταφορικά για αυτή την ποσότητα'), free);
   } finally {
     await browser?.close().catch(() => undefined);
     if (server && server.exitCode === null) {

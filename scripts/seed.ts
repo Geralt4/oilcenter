@@ -1,7 +1,7 @@
 import './env';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { count, eq } from 'drizzle-orm';
+import { count } from 'drizzle-orm';
 import { DATABASE_URL, db } from '../src/lib/db';
 import { adminUsers, brands, categories, coupons, productImages, products, variants, type BaseType } from '../src/lib/db/schema';
 import { hashPassword } from '../src/lib/auth/password';
@@ -132,14 +132,17 @@ async function main() {
       .onConflictDoNothing();
   }
 
-  // First admin
+  // First admin: only into an EMPTY admin table. The seed runs at every boot and the variables stay set on the host, so once
+  // admins exist they are managed in the admin panel (or with `npm run admin:create`): an admin deleted there must not come back
+  // at the next deploy with the old password and without 2FA.
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD || '';
   if (!email || !password) {
     console.log('ADMIN_EMAIL / ADMIN_PASSWORD not set — no admin user created. Run `npm run admin:create` later.');
   } else {
-    const [found] = await db.select({ id: adminUsers.id }).from(adminUsers).where(eq(adminUsers.email, email));
-    if (found) console.log(`Admin ${email} already exists.`);
+    const [anyAdmin] = await db.select({ id: adminUsers.id }).from(adminUsers).limit(1);
+    if (anyAdmin) console.log('Admin users already exist — ADMIN_EMAIL / ADMIN_PASSWORD are not used.');
+    else if (password.length < 10) console.error('ADMIN_PASSWORD must be at least 10 characters — no admin user created. Set a longer one, or run `npm run admin:create`.');
     else {
       await db.insert(adminUsers).values({ email, passwordHash: await hashPassword(password), name: 'Διαχειριστής' });
       console.log(`Admin user created: ${email} (password = the ADMIN_PASSWORD environment variable)`);

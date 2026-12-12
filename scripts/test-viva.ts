@@ -1050,6 +1050,11 @@ async function main() {
     const hookOldFail = await hook(1798, TX_P6_OLD, RP6);
     check("I4: a late 1798 for an older transaction does not undo a 'processing' IRIS payment", hookOldFail.status === 200 && (await attemptOf(RP6))?.status === 'processing' && (await attemptOf(RP6))?.transactionId === TX_P6_IRIS && (await failedEvents(oP6.id)) === 0, { attempt: await attemptOf(RP6), failed: await failedEvents(oP6.id) });
 
+    // A 1798 (forged, or ahead of Viva's own data) whose read-back still says pending must not release the IRIS payment.
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP6, merchantTrns: 'OC-TEST-VIVA-P6' });
+    const hookStillPending = await hook(1798, TX_P6_IRIS, RP6);
+    check("I4: a 1798 whose read-back still says pending ('A') leaves the IRIS payment 'processing' and asks for a retry", hookStillPending.status === 500 && (await attemptOf(RP6))?.status === 'processing' && (await failedEvents(oP6.id)) === 0, { status: hookStillPending.status, attempt: await attemptOf(RP6), failed: await failedEvents(oP6.id) });
+    canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP6, merchantTrns: 'OC-TEST-VIVA-P6' });
     const hookIrisFail = await hook(1798, TX_P6_IRIS, RP6);
     check("I4: 1798 for the pending IRIS transaction moves the attempt to 'failed' with one failed event", hookIrisFail.status === 200 && (await attemptOf(RP6))?.status === 'failed' && (await failedEvents(oP6.id)) === 1, { attempt: await attemptOf(RP6), failed: await failedEvents(oP6.id) });
     check('I4: hasProcessingPayment is false once the pending IRIS payment fails', (await hasProcessingPayment(oP6.id)) === false);

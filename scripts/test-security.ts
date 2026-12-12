@@ -124,6 +124,28 @@ async function main() {
   const stored = await client.execute('select count(*) as n from rate_limits');
   check('limit counters are persisted in the database', Number(stored.rows[0]?.n ?? 0) >= 2, stored.rows[0]);
 
+  // The housekeeping sweep must not reset a counter whose window is still running: the 24-hour cap on withdrawal receipts
+  // per address is the longest window in use. Age one spent 24-hour counter by 3 hours and one stale counter by 26 hours,
+  // then force a sweep (it runs at most once a minute, so the clock is moved past that).
+  const { createHash } = await import('node:crypto');
+  const hashKey = (key: string) => createHash('sha256').update(key).digest('hex');
+  const DAY = 24 * 60 * 60 * 1000;
+  for (let i = 0; i < 5; i++) await rateLimit('withdraw-to:sweep@example.com', 5, DAY);
+  await rateLimit('sweep:stale', 5, 60_000);
+  await client.execute({ sql: 'update rate_limits set window_start = window_start - ? where key = ?', args: [3 * 60 * 60 * 1000, hashKey('withdraw-to:sweep@example.com')] });
+  await client.execute({ sql: 'update rate_limits set window_start = window_start - ? where key = ?', args: [26 * 60 * 60 * 1000, hashKey('sweep:stale')] });
+  const realNow = Date.now;
+  Date.now = () => realNow() + 2 * 60_000;
+  try {
+    await rateLimit('sweep:trigger', 5, 60_000);
+  } finally {
+    Date.now = realNow;
+  }
+  const sixth = await rateLimit('withdraw-to:sweep@example.com', 5, DAY);
+  check('the sweep keeps a 24-hour counter that is 3 hours old: the 6th receipt that day is still refused', !sixth.ok, sixth);
+  const staleLeft = await client.execute({ sql: 'select count(*) as n from rate_limits where key = ?', args: [hashKey('sweep:stale')] });
+  check('the sweep still removes a counter older than every window (26 hours)', Number(staleLeft.rows[0]?.n) === 0, staleLeft.rows[0]);
+
   // A fresh process against the SAME database simulates a deploy/restart.
   const { execFileSync } = await import('node:child_process');
   const probe = (mode: string, key: string) =>
@@ -1307,6 +1329,11 @@ async function main() {
           ipKey('2001:db8:1:2::1') === '2001:db8:1:2::/64' &&
           ipKey('2001:0db8:0001:0002:abcd:ef01:2345:6789') === '2001:db8:1:2::/64' &&
           ipKey('2001:db8:1:3::1') !== '2001:db8:1:2::/64',
+      );
+      check(
+        'ipKey counts an IPv4 address in IPv6 form (::ffff:…) as that IPv4 address, not as one /64 for every IPv4 visitor',
+        ipKey('::ffff:203.0.113.5') === '203.0.113.5' && ipKey('::FFFF:198.51.100.7') === '198.51.100.7' && ipKey('::ffff:203.0.113.5') !== ipKey('::ffff:198.51.100.7'),
+        [ipKey('::ffff:203.0.113.5'), ipKey('::ffff:198.51.100.7')],
       );
 
       // 3. Challenge verification layers (honeypot, token, timing, PoW, expiry refresh, single-use nonce)

@@ -11,7 +11,7 @@ import { hashPassword, randomToken, verifyPassword } from '@/lib/auth/password';
 import { newTotpSecret, totpStep } from '@/lib/auth/totp';
 import { createSession, createSudoSession, destroySession, destroySudoSession, getAdmin, hasSudoSession, requireAdmin, revokeAllSessions } from '@/lib/auth/session';
 import { db } from '@/lib/db';
-import { adminUsers, brands, categories, contactMessages, coupons, launchSignups, orderItems, orders, priceChanges, productImages, products, sales, unmatchedPayments, variants, type BaseType, type OrderStatus, type PaymentStatus, type WithdrawalOutcome } from '@/lib/db/schema';
+import { adminUsers, brands, categories, contactMessages, coupons, customers, launchSignups, orderItems, orders, priceChanges, productImages, products, sales, unmatchedPayments, variants, type BaseType, type OrderStatus, type PaymentStatus, type WithdrawalOutcome } from '@/lib/db/schema';
 import { orderStatusMail, sendMail } from '@/lib/email';
 import { forgetTarget } from '@/lib/discount-cleanup';
 import { cleanIds, hasTargets, type Targets } from '@/lib/discounts';
@@ -138,10 +138,11 @@ export async function loginAdmin(_prev: AdminFormState, fd: FormData): Promise<A
 
 // ─── Admin second factor (TOTP) ─────────────────────────────────────────────
 /**
- * Step 1: create (or replace) an unconfirmed secret. The owner scans the QR on the settings page.
- * Starting needs proof that the person at the keyboard is the account's owner, not just whoever holds the session cookie: the
- * current code while a factor is active, the current PASSWORD while there is none (the identity confirmation cannot be used
- * here: it needs a factor, and a factor is what is being created).
+ * Step 1: create (or replace a pending) unconfirmed secret. The owner scans the QR on the settings page.
+ * Starting needs the current PASSWORD, so that the person at the keyboard is the account's owner, not just whoever holds the
+ * session cookie (the identity confirmation cannot be used here: it needs a factor, and a factor is what is being created).
+ * An ACTIVE factor is never replaced here: the owner turns it off first (disableTotp: current code, all sessions end) and
+ * enrols again.
  */
 export async function beginTotpEnrollment(fd: FormData): Promise<void> {
   const me = await requireAdmin();
@@ -150,11 +151,11 @@ export async function beginTotpEnrollment(fd: FormData): Promise<void> {
   const limited = await rateLimit(`mfa-start:${await clientIp()}:${me.id}`, 8, 15 * 60 * 1000);
   if (!limited.ok) redirect('/admin/settings?mfa=rate');
   const [row] = await db.select({ secret: adminUsers.totpSecret, confirmedAt: adminUsers.totpConfirmedAt, passwordHash: adminUsers.passwordHash }).from(adminUsers).where(eq(adminUsers.id, me.id));
-  if (row?.confirmedAt) {
-    // Replacing an ACTIVE secret silently would let a stolen session swap in its own authenticator. Require a
-    // current code first (the UI only offers "enable" when nothing is active; this guards direct action calls).
-    if (!row.secret || !(await consumeTotp(me.id, row.secret, me.email, str(fd, 'totp')))) redirect('/admin/settings?mfa=wrong');
-  } else if (!row || !(await verifyPassword(String(fd.get('currentPassword') ?? ''), row.passwordHash))) {
+  // Replacing an ACTIVE secret here would switch 2FA off at once while the old sessions and the identity confirmation stay
+  // valid, and leave it off if the new code is never confirmed. The UI only offers "enable" when nothing is active; this
+  // guards direct action calls.
+  if (row?.confirmedAt) redirect('/admin/settings?mfa=active');
+  if (!row || !(await verifyPassword(String(fd.get('currentPassword') ?? ''), row.passwordHash))) {
     // No factor yet: a stolen session must not be able to enrol its own authenticator without the password
     redirect('/admin/settings?mfa=password');
   }
@@ -255,6 +256,42 @@ export async function removeAdmin(fd: FormData): Promise<void> {
   // The count is part of the DELETE itself: two concurrent removals cannot both see "2 administrators".
   await db.delete(adminUsers).where(and(eq(adminUsers.id, id), sql`(select count(*) from admin_users) > 1`));
   revalidatePath('/admin/settings');
+}
+
+// ─── Customer accounts ───────────────────────────────────────────────────────
+/**
+ * The privacy policy promises that a customer can ask for their account to be deleted at any time. The account row goes
+ * (name, phone, address, password, marketing choice); its sessions stop working at once, because getCustomer finds no row. The
+ * orders stay, as the tax law requires and the policy says, with their own copy of the buyer's details; orders.customer_id is
+ * set to NULL by its foreign key, and each order's history says what happened.
+ */
+export async function deleteCustomerAccount(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const admin = await requireAdmin();
+  if (!(await hasSudoSession())) return { ok: false, message: 'Επιβεβαιώστε πρώτα την ταυτότητά σας (κωδικός + κωδικός εφαρμογής) στην ενότητα «Επιβεβαίωση ταυτότητας».' };
+  const email = str(fd, 'customerEmail').toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(email)) return { ok: false, message: 'Γράψτε το e-mail του λογαριασμού.', fieldErrors: { customerEmail: 'Μη έγκυρο e-mail' } };
+  if (!bool(fd, 'confirmDelete')) return { ok: false, message: 'Τσεκάρετε ότι το ζήτησε ο πελάτης και ότι η διαγραφή είναι οριστική.', fieldErrors: { confirmDelete: 'Απαιτείται' } };
+  const actor = admin.name || admin.email;
+  const result = await db.transaction(async (tx) => {
+    const [customer] = await tx.select({ id: customers.id }).from(customers).where(eq(customers.email, email));
+    if (!customer) return null;
+    const linked = await tx.select({ id: orders.id }).from(orders).where(eq(orders.customerId, customer.id));
+    for (const { id } of linked) {
+      await addOrderEvent(id, 'account', 'Ο λογαριασμός του πελάτη διαγράφηκε μετά από αίτημά του. Η παραγγελία κρατείται, χωρίς σύνδεση με λογαριασμό.', actor, tx);
+    }
+    await tx.delete(customers).where(eq(customers.id, customer.id));
+    return { id: customer.id, orders: linked.length };
+  });
+  if (!result) return { ok: false, message: 'Δεν βρέθηκε λογαριασμός πελάτη με αυτό το e-mail.', fieldErrors: { customerEmail: 'Δεν βρέθηκε' } };
+  // the id, never the address: the log must not keep what was just deleted
+  console.log(`[admin] customer account ${result.id} deleted on request by admin ${admin.id}`);
+  return {
+    ok: true,
+    message:
+      result.orders === 0
+        ? 'Ο λογαριασμός διαγράφηκε. Δεν είχε παραγγελίες.'
+        : `Ο λογαριασμός διαγράφηκε. ${result.orders === 1 ? 'Η παραγγελία του κρατείται' : `Οι ${result.orders} παραγγελίες του κρατούνται`} για τη φορολογική νομοθεσία, χωρίς σύνδεση με λογαριασμό.`,
+  };
 }
 
 /**

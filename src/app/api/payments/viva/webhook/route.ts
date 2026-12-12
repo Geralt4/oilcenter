@@ -91,6 +91,12 @@ export async function POST(request: Request) {
         // mark processing so retryCardPayment and the 2-hour sweep leave it alone.
         await addOrderEvent(order.id, 'payment', `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${transactionId}).`);
       }
+    } else if (!tx.paid && tx.statusId === 'A') {
+      // "Failed", but Viva's own read-back still says pending (e.g. IRIS still settling): the event is forged or Viva's data
+      // lags. Failing the attempt now would unlock a second payment and the 2-hour cancel while the first can still settle,
+      // so nothing changes and Viva is asked for another delivery, as for the lagging 1796 above.
+      console.warn(`[viva] webhook 1798 for ${transactionId}, but the read-back still says pending: asking Viva to retry`);
+      return NextResponse.json({ error: 'retry' }, { status: 500 });
     } else if (!tx.paid && order.paymentStatus !== 'paid') {
       // One event per transition: a created attempt fails directly, while a processing attempt (e.g. IRIS) is only released
       // by its OWN failure — a late 1798 for an earlier declined card on the same checkout must not undo a pending IRIS payment.

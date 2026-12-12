@@ -1515,11 +1515,12 @@ async function main() {
     const pending = (await stateOf()).secret;
     check('while the enrolment is pending, starting again without the password is refused and keeps the secret', (await begin({})) === '/admin/settings?mfa=password' && (await stateOf()).secret === pending);
 
-    // with an ACTIVE factor the code is what counts (unchanged): the password alone is not enough to swap the authenticator
+    // an ACTIVE factor is never replaced by starting again: the owner turns it off first (current code, all sessions end)
     const active = newTotpSecret();
     await db.update(adminUsers).set({ totpSecret: active, totpConfirmedAt: new Date(), totpLastStep: null }).where(eq(adminUsers.id, me.id));
-    check('with an active factor the password alone does not replace the authenticator', (await begin({ currentPassword: enrolPw })) === '/admin/settings?mfa=wrong' && (await stateOf()).secret === active);
-    check('…a current code does', (await begin({ totp: totpFor(active, enrolEmail).generate() })) === null && (await stateOf()).secret !== active && (await stateOf()).confirmedAt === null);
+    check('with an active factor the password does not replace the authenticator', (await begin({ currentPassword: enrolPw })) === '/admin/settings?mfa=active' && (await stateOf()).secret === active);
+    const activeBefore = await stateOf();
+    check('…neither does a current code: 2FA stays on with the same secret', (await begin({ totp: totpFor(active, enrolEmail).generate() })) === '/admin/settings?mfa=active' && (await stateOf()).secret === active && (await stateOf()).confirmedAt?.getTime() === activeBefore.confirmedAt?.getTime());
 
     // the existing limit (8 attempts in 15 minutes) also covers guessing the password
     await db.update(adminUsers).set({ totpSecret: null, totpConfirmedAt: null, totpLastStep: null }).where(eq(adminUsers.id, me.id));
@@ -2237,6 +2238,63 @@ async function main() {
     const created = run('script-new@example.com', 'another-password-12');
     check('a new admin without a name is called «Διαχειριστής»', created.status === 0 && (await row('script-new@example.com'))?.name === 'Διαχειριστής', created.stderr);
     await db.delete(adminUsers).where(inArray(adminUsers.email, [email, 'script-new@example.com']));
+  }
+
+  console.log('Deleting a customer account on request');
+  {
+    const { customers, orderEvents } = await import('../src/lib/db/schema');
+    const { hashPassword } = await import('../src/lib/auth/password');
+    const { createSudoSession, destroySudoSession } = await import('../src/lib/auth/session');
+    const { deleteCustomerAccount } = await import('../src/app/admin/actions');
+    const [cust] = await db.insert(customers).values({ email: 'delete-me@example.com', passwordHash: await hashPassword('customer-password-1'), firstName: 'Διαγραφή', lastName: 'Πελάτης', phone: '6900000001', street: 'Οδός 9', emailVerifiedAt: new Date() }).returning();
+    const [kept] = await db.insert(orders).values({
+      number: 'OC-TEST-DEL-1', accessToken: 'delete-test-token', paymentMethod: 'cod', customerId: cust.id,
+      email: 'delete-me@example.com', phone: '6900000001', firstName: 'Διαγραφή', lastName: 'Πελάτης',
+      shippingMethod: 'courier', subtotalCents: 1999, totalCents: 1999, isTest: true,
+    }).returning();
+    const run = (fields: Record<string, string>) => deleteCustomerAccount(null, form(fields));
+    const stillThere = async () => (await db.select({ id: customers.id }).from(customers).where(eq(customers.id, cust.id))).length === 1;
+
+    await destroySudoSession();
+    const noSudo = await run({ customerEmail: 'delete-me@example.com', confirmDelete: 'on' });
+    check('without the identity confirmation the account is not deleted', noSudo?.ok === false && (await stillThere()), noSudo);
+    check('(setup) the identity confirmation is given', await createSudoSession());
+    const unticked = await run({ customerEmail: 'delete-me@example.com' });
+    check('without the «the customer asked» tick nothing is deleted', unticked?.ok === false && (await stillThere()), unticked);
+    const unknown = await run({ customerEmail: 'nobody-here@example.com', confirmDelete: 'on' });
+    check('an e-mail with no account is answered «not found»', unknown?.ok === false && (unknown.message ?? '').includes('Δεν βρέθηκε'), unknown);
+    const done = await run({ customerEmail: '  Delete-Me@Example.com ', confirmDelete: 'on' });
+    check('with both, the account is deleted (the e-mail is matched in any letter case)', done?.ok === true && !(await stillThere()), done);
+    const [orderAfter] = await db.select().from(orders).where(eq(orders.id, kept.id));
+    check('…the order stays, with its own copy of the details, no longer linked to an account', orderAfter?.customerId === null && orderAfter.email === 'delete-me@example.com' && orderAfter.lastName === 'Πελάτης', orderAfter);
+    const notes = (await db.select().from(orderEvents).where(eq(orderEvents.orderId, kept.id))).filter((e) => e.type === 'account');
+    check('…its history says the account was deleted on request (one event)', notes.length === 1 && notes[0].message.includes('διαγράφηκε μετά από αίτημά του'), notes.map((e) => e.message));
+    check('…and the result message says the order is kept', (done?.message ?? '').includes('κρατείται'), done?.message);
+    await destroySudoSession();
+    await db.delete(orders).where(eq(orders.id, kept.id));
+  }
+
+  console.log('scripts/seed.ts (first admin)');
+  {
+    // a real run of the boot seed against this test's copy (products exist, so only the admin step does anything)
+    const seed = (adminEmail: string, adminPassword: string) =>
+      spawnSync(TSX.node, [TSX.cli, 'scripts/seed.ts'], { env: { ...process.env, ADMIN_EMAIL: adminEmail, ADMIN_PASSWORD: adminPassword }, encoding: 'utf8' });
+    const exists = async (mail: string) => (await db.select({ id: adminUsers.id }).from(adminUsers).where(eq(adminUsers.email, mail))).length === 1;
+    const kept = await db.select().from(adminUsers);
+    check('(setup) the copy has admins', kept.length > 0, kept.length);
+    const withAdmins = seed('seed-returning@example.com', 'long-enough-password-1');
+    check('with admins in place, the boot seed creates no admin from ADMIN_EMAIL / ADMIN_PASSWORD', withAdmins.status === 0 && !(await exists('seed-returning@example.com')), withAdmins.stderr || withAdmins.stdout);
+    await db.delete(adminUsers);
+    try {
+      const short = seed('seed-first@example.com', 'short-9ch');
+      check('into an empty table, a password under 10 characters creates no admin (boot goes on)', short.status === 0 && !(await exists('seed-first@example.com')), short.stderr || short.stdout);
+      const first = seed('seed-first@example.com', 'long-enough-password-1');
+      check('into an empty table, the first admin is created', first.status === 0 && (await exists('seed-first@example.com')), first.stderr || first.stdout);
+    } finally {
+      await db.delete(adminUsers);
+      await db.insert(adminUsers).values(kept);
+    }
+    check('(cleanup) the original admins are back', (await db.select().from(adminUsers)).length === kept.length);
   }
 
   console.log('scripts/patches.ts');
