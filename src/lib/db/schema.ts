@@ -409,7 +409,7 @@ export const paymentAttempts = sqliteTable(
       .notNull()
       .references(() => orders.id, { onDelete: 'cascade' }),
     provider: text('provider').notNull(),
-    /** Viva order code / Stripe session id */
+    /** Viva order code */
     ref: text('ref').notNull(),
     status: text('status').$type<PaymentAttemptStatus>().notNull().default('created'),
     transactionId: text('transaction_id'),

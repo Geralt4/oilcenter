@@ -50,7 +50,7 @@ item 5). The owner, not the developer, has to open and verify the Viva merchant 
 
 ## 4. Gaps, ranked
 
-Code for gaps 1–4 and 6–10 was written on 18.10.2026 and is covered by mocked-network tests; it has still never talked to Viva. Everything is behind the same switches, so the shop behaves exactly as before until the e-shop opens. The Stripe routes keep their old lookup (same weakness as gap 1, not touched). Stripe attempts are recorded too, but the Stripe routes never mark them, so a Stripe attempt that stays `created` does not mean unpaid.
+Code for gaps 1–4 and 6–10 was written on 18.10.2026 and is covered by mocked-network tests; it has still never talked to Viva. Everything is behind the same switches, so the shop behaves exactly as before until the e-shop opens. (Stripe was removed from the shop on 12.12.2026.)
 
 Effort S ≈ hours, M ≈ a day or two. "Money risk" is what goes wrong if it is left as it is.
 
