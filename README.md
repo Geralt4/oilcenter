@@ -171,9 +171,11 @@ What the deployment-level protections do and where they live — read together w
 - **Startup checks:** a production boot fails loudly (`src/instrumentation.ts` → `src/lib/startup-check.ts`) when
   `AUTH_SECRET` is missing/short, `SITE_URL` is absent or not https, or `COMMERCE_ENABLED` holds a nonsense value.
   A restart loop with a clear log message beats a silently misconfigured site. Deliberately skipped during `next build`.
-  One non-fatal warning is logged (`[startup] WARNING:`) when mail goes through Resend (`RESEND_API_KEY`), `MAIL_FROM` is
-  empty and commerce is on: the sender would be Resend's test address, which reaches only the Resend account's own mailbox.
-  The admin dashboard checklist shows the same thing.
+  With commerce on, a public `SITE_URL` (not localhost or a LAN address) also fails the boot when no mail service is
+  configured, or when mail goes through Resend (`RESEND_API_KEY`) with `MAIL_FROM` empty: the sender would be Resend's test
+  address, which reaches only the Resend account's own mailbox. Softer cases only log a `[startup] WARNING:` line (the same
+  `MAIL_FROM` gap on a local host, no mail service while commerce is off, `SITE_PASSWORD` set while commerce is on, Viva
+  without `VIVA_MERCHANT_ID` / `VIVA_API_KEY`). The admin dashboard checklist shows the mail state too.
 - **Login throttling:** both logins use two limits that only count the visitor's own address — per address+e-mail (8 tries
   per 15 minutes for customers, 6 for admins) and an address-wide pool (20 per 15 minutes, against spraying) — so a stranger
   cannot spend somebody else's tries. On top sits one account-wide ceiling that counts **failed passwords only**, from any
@@ -549,7 +551,8 @@ The app needs Node ≥ 20.12 and **one persistent directory** (`DATA_DIR`) for t
   (`storeUploads` in `src/app/admin/actions.ts` and the `/media` route are the two places to change).
 
 Set `SITE_URL` to the public origin, generate a fresh `AUTH_SECRET` (`openssl rand -base64 48`), and back up
-`DATA_DIR` nightly. The in-memory rate limiter assumes a single Node process.
+`DATA_DIR` nightly. The rate-limit counters live in SQLite (`rate_limits`), so they survive restarts and are shared by
+every process that uses the same database file.
 
 ### Hosted preview (Railway)
 

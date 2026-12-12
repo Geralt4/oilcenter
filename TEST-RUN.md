@@ -23,19 +23,19 @@ All the questions of section 5 are in Greek, with room for each answer, in [`que
 - [x] Password on the whole site until launch day: set `SITE_PASSWORD` on the host `→ needs a password chosen by you`
 
 ### Content — [Ilias] answers, [dev] applies
-- [ ] Business identity in the footer: ΑΦΜ, Αρ. ΓΕΜΗ, legal name `→ B1–B4`
+- [ ] Business identity in the footer: ΑΦΜ, Αρ. ΓΕΜΗ and ΔΟΥ are in since 22/9/2026; only the exact registered name is still open `→ B4`
 - [x] Real opening hours `→ H1` — confirmed by the owner: Mon–Fri 08:30–17:00, Sat 09:00–13:00, Sun closed
 - [ ] The last unconfirmed prices filled in (or left as «Καλέστε για τιμή») `→ P1, P2` — 8 of 303 sizes were still unconfirmed on 1/11/2026; the lists of 20/9 (17 probable matches, 58 missing prices) are largely done
 - [ ] Name / pack fixes the Skroutz listing pointed to `→ P3`
 - [ ] Marketing claims and About text approved `→ B5, T3`
-- [ ] Instagram link `→ L1`
+- [x] Instagram link `→ L1` — given 13/10/2026; it shows in the header strip, the footer and the contact page
 
 ### Safety net — [dev]
 - [x] Automatic nightly database backup, kept 14 days (runs inside the live server; first one 30 s after it starts)
 - [x] "Download backup" button in the admin (*Ρυθμίσεις → Αντίγραφα ασφαλείας*)
 - [x] A copy of the backups **outside** Railway — done: every snapshot (nightly and at each deploy) is encrypted and uploaded to Backblaze B2, and photos and safety data sheets go up as a daily archive. Snapshot files have been downloaded and opened; a full restore into a running shop has not been tried yet. Who owns the storage account is still part of `→ D4`.
 - [ ] Uptime check on `/api/health` with an e-mail alert `→ C1` (an external service; nothing to build)
-- [ ] E-mail sending (SMTP), so contact-form messages and sign-ups actually arrive `→ C1, C2` (the code is there; it needs the account and DNS records)
+- [x] E-mail sending, so contact-form messages and sign-ups actually arrive `→ C1, C2` — through Resend from `noreply@oilcenter.gr` (domain verified, `MAIL_FROM` set), live since 6/12/2026. The host blocks outgoing SMTP, so Gmail SMTP is not used.
 - [x] Move `railway.json` to Railway's new config format (their deadline: 1/12/2026) — done 13/10/2026: settings applied from `.railway/railway.ts`, `railway.json` removed, deploy without it verified.
 
 ### Domain — [you] / [Ilias], then [dev] — step by step in `DOMAIN.md`
@@ -87,7 +87,7 @@ Where there is a default, "OK" is a complete answer.
 ### Domain and accounts — these gate everything
 - **D1.** Who manages `oilcenter.gr` (which company — Papaki, Top.Host, Pointer…)? Does Ilias have the login, or whoever built the old site?
 - **D2.** Is any e-mail address on the domain in use (`something@oilcenter.gr`)?
-- **D3.** May the old site be replaced completely on launch day? (We keep a copy.)
+- **D3.** May the old site be replaced completely on launch day? (No copy is kept: decided 23/9/2026.)
 - **D4.** *(you)* Should hosting stay on your Railway account or move to one Ilias owns? Who pays (about 5–10 $ a month, plus roughly 1 $ for backup storage)?
 
 ### Business identity — shown in the footer
@@ -117,6 +117,7 @@ Where there is a default, "OK" is a complete answer.
 - **C1.** Which e-mail address should receive contact-form messages and alerts, and is it checked daily? Default: iliastsakiridis@hotmail.com.
 - **C2.** *(you)* Which sender address for the site's e-mails? Recommendation (23/9/2026): the new store Gmail through Gmail SMTP for now — no mail
   records on the domain; `orders@oilcenter.gr` through a sending service later, with its SPF/DKIM records at the new DNS host (`DOMAIN.md` → decisions).
+  **Answered (6/12/2026):** `noreply@oilcenter.gr` through Resend. The host blocks outgoing SMTP, so the Gmail route was dropped.
 - **C3.** Does he want the "notify me when online orders open" sign-up? It collects e-mail addresses, so he becomes responsible for them. Default: yes.
 
 ### Test-run decisions
