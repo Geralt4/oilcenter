@@ -2239,6 +2239,29 @@ async function main() {
     await db.delete(adminUsers).where(inArray(adminUsers.email, [email, 'script-new@example.com']));
   }
 
+  console.log('scripts/seed.ts (first admin)');
+  {
+    // a real run of the boot seed against this test's copy (products exist, so only the admin step does anything)
+    const seed = (adminEmail: string, adminPassword: string) =>
+      spawnSync(TSX.node, [TSX.cli, 'scripts/seed.ts'], { env: { ...process.env, ADMIN_EMAIL: adminEmail, ADMIN_PASSWORD: adminPassword }, encoding: 'utf8' });
+    const exists = async (mail: string) => (await db.select({ id: adminUsers.id }).from(adminUsers).where(eq(adminUsers.email, mail))).length === 1;
+    const kept = await db.select().from(adminUsers);
+    check('(setup) the copy has admins', kept.length > 0, kept.length);
+    const withAdmins = seed('seed-returning@example.com', 'long-enough-password-1');
+    check('with admins in place, the boot seed creates no admin from ADMIN_EMAIL / ADMIN_PASSWORD', withAdmins.status === 0 && !(await exists('seed-returning@example.com')), withAdmins.stderr || withAdmins.stdout);
+    await db.delete(adminUsers);
+    try {
+      const short = seed('seed-first@example.com', 'short-9ch');
+      check('into an empty table, a password under 10 characters creates no admin (boot goes on)', short.status === 0 && !(await exists('seed-first@example.com')), short.stderr || short.stdout);
+      const first = seed('seed-first@example.com', 'long-enough-password-1');
+      check('into an empty table, the first admin is created', first.status === 0 && (await exists('seed-first@example.com')), first.stderr || first.stdout);
+    } finally {
+      await db.delete(adminUsers);
+      await db.insert(adminUsers).values(kept);
+    }
+    check('(cleanup) the original admins are back', (await db.select().from(adminUsers)).length === kept.length);
+  }
+
   console.log('scripts/patches.ts');
   {
     const { settings } = await import('../src/lib/db/schema');

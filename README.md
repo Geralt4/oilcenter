@@ -559,7 +559,9 @@ check, the restart policy) are described in `.railway/railway.ts`.
 
 - URL: <https://web-production-c64ee.up.railway.app> — admin at `/admin`. The admin e-mail and password of the hosted
   shop are in the git-ignored `.env.railway.local`; on Railway they are the `ADMIN_EMAIL` / `ADMIN_PASSWORD` variables.
-  The password variable is only read when the admin user is first created: change it afterwards from *Admin → Ρυθμίσεις*.
+  The two variables are read only while the admin table is empty (the very first boot), and the password must have at
+  least 10 characters. After that, admins are managed in *Admin → Ρυθμίσεις*: a deleted admin does not come back at the next
+  deploy.
 - Ship a new version: first `railway status` must show project `oilcenter`, environment `production` and service `web`
   (link the directory with `railway link -p d90ae816-6d1b-400e-bb80-ff40a82f74b6 -e production -s web` if it does not);
   then `railway up --project d90ae816-6d1b-400e-bb80-ff40a82f74b6 --environment production --service web --ci` (uploads
