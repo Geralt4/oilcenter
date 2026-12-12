@@ -127,8 +127,8 @@ export function Header({ settings, tree, brands, customerName, canOrder, adminPr
             off-screen — that overflow is what gave the whole page a horizontal scrollbar. The
             spacer splits them into two even lines at a fixed point rather than letting the break
             fall where it may, which keeps every item near the left edge of its own line, where its
-            panel has room; «Μάρκες» is pushed to the end of its line so that its wider,
-            right-aligned panel lands inside the page as well. From xl up, six main categories fit
+            panel has room. The brands panel opens toward the preceding categories.
+            From xl up, six main categories fit
             on one line and a seventh does not (the page is 82rem wide at most), so with more than
             ONE_LINE_MAX the two even lines stay at every width; left to wrap on its own, the row
             would drop «Μάρκες» alone onto a second line. overflow-x-clip is the backstop should
@@ -177,7 +177,7 @@ export function Header({ settings, tree, brands, customerName, canOrder, adminPr
                 </li>
               </Fragment>
             ))}
-            <li className="group relative ml-auto">
+            <li className="group relative">
               <Link href="/brands" className="flex h-9 items-center gap-1 rounded-lg px-2.5 text-ink-700 group-focus-within:bg-ink-100 group-hover:bg-ink-100 hover:text-ink-950">
                 Μάρκες
                 <ChevronDown className="h-3.5 w-3.5 text-ink-500 transition-transform group-hover:rotate-180" />
