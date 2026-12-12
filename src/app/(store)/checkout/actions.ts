@@ -1,5 +1,6 @@
 'use server';
 
+import { after } from 'next/server';
 import { commerceEnabled } from '@/lib/commerce-flag';
 import { getCustomer } from '@/lib/auth/session';
 import { canOrderNow } from '@/lib/catalogue-mode';
@@ -46,19 +47,24 @@ export async function placeOrder(raw: unknown): Promise<PlaceOrderResult> {
   const orderUrl = `/order/${order.number}?t=${order.accessToken}`;
   const full = await getOrderByNumber(order.number);
 
-  // The shop hears about every order immediately, including card orders that are still unpaid.
-  if (full) {
+  // The shop hears about every order, including card orders that are still unpaid.
+  const notifyShop = async () => {
+    if (!full) return;
     const notified = await sendMail(newOrderNotificationMail(full, settings));
     if (!notified) await addOrderEvent(order.id, 'email', 'ΑΠΟΤΥΧΙΑ αποστολής e-mail ειδοποίησης προς το κατάστημα.');
-  }
+  };
 
   if (order.paymentMethod === 'card') {
     try {
       const payment = await startCardPayment(order);
       await recordPaymentAttempt(order.id, payment);
       await addOrderEvent(order.id, 'payment', `Ο πελάτης μεταφέρθηκε στη σελίδα πληρωμής (${payment.provider}).`);
+      // the buyer goes on to pay at once: a slow mail service (up to 15 s) must not hold the redirect, so the notice follows it
+      after(notifyShop);
       return { ok: true, redirectUrl: payment.redirectUrl, external: true };
     } catch (err) {
+      // the shop's notice first, then the cancellation notice below: the owner reads them in that order
+      await notifyShop();
       console.error('[checkout] could not start card payment', err);
       await addOrderEvent(order.id, 'payment', 'Δεν ήταν δυνατή η έναρξη της πληρωμής με κάρτα.');
       // Nothing can be paid on this order: cancel it and give the stock back now. If that does not work, the order stays payable
@@ -72,6 +78,8 @@ export async function placeOrder(raw: unknown): Promise<PlaceOrderResult> {
       return { ok: true, redirectUrl: `${orderUrl}&payment=${released ? 'unavailable' : 'failed'}`, external: false };
     }
   }
+
+  await notifyShop();
 
   // The order page thanks the buyer for the order in any case, but only says «we sent a confirmation» when one went out: a failure
   // is passed on as mail=0 (the mail itself is not retried on this path, the order page then says to keep the number).
@@ -89,6 +97,8 @@ export async function retryCardPayment(number: string, token: string): Promise<{
   if (!order || !safeEqual(order.accessToken, token)) return { ok: false, message: 'Η παραγγελία δεν βρέθηκε.' };
   // only an open payment can be retried: a paid or REFUNDED order must not be charged again
   if (order.paymentMethod !== 'card' || (order.paymentStatus !== 'pending' && order.paymentStatus !== 'failed') || order.status === 'cancelled') return { ok: false, message: 'Η παραγγελία δεν αναμένει πληρωμή.' };
+  // the buyer declared a withdrawal: no new charge until the shop has dealt with it (lib/withdrawals.ts)
+  if (order.withdrawalHold) return { ok: false, message: 'Έχετε υποβάλει δήλωση υπαναχώρησης για αυτή την παραγγελία: δεν χρειάζεται πληρωμή. Θα επικοινωνήσουμε μαζί σας.' };
   // a flagged order may already have been charged (e.g. a payment with the wrong amount): the owner sorts it out, no second charge
   if (order.paymentFlag !== null) return { ok: false, message: 'Η πληρωμή σας ελέγχεται από το κατάστημα. Μην πληρώσετε ξανά· θα επικοινωνήσουμε μαζί σας.' };
   // a delayed payment (SEPA…) the buyer already finished is still on its way: a second charge would double it

@@ -4,6 +4,7 @@ import { LegalShell } from '@/components/store/legal-shell';
 import { ordersOpen } from '@/lib/commerce-flag';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
+import { hasRealOrders } from '@/lib/withdrawals';
 
 export const metadata: Metadata = {
   title: 'Όροι χρήσης',
@@ -18,10 +19,17 @@ export default async function TermsPage() {
   // the same text, and the numbering follows. The first paragraph names the two policy pages that will apply (public
   // since 07.12.2026, see OrdersNotOpenNotice in legal-shell.tsx), so the terms lead to the delivery and returns policy
   // in both modes.
-  const selling = ordersOpen(storefront);
+  // ordering closed after real orders were placed: the ordering clauses still govern those purchases (and the withdrawal function)
+  const pastSales = !ordersOpen(storefront) && (await hasRealOrders());
+  const selling = ordersOpen(storefront) || pastSales;
   const no = selling ? { liability: 6, ip: 7, data: 8, law: 9 } : { liability: 4, ip: 5, data: 6, law: 7 };
   return (
     <LegalShell href="/terms" title="Όροι χρήσης" updated="Δεκέμβριος 2026">
+      {pastSales && (
+        <p>
+          <strong>Οι online παραγγελίες είναι προσωρινά κλειστές.</strong> Οι παρόντες όροι ισχύουν για τις αγορές που έχουν ήδη γίνει μέσω του ιστοτόπου. Για νέες αγορές επισκεφθείτε το κατάστημα ή καλέστε στο <span className="tabular">{shop.phone}</span>.
+        </p>
+      )}
       {!selling && (
         <p>
           <strong>Ο ιστότοπος λειτουργεί ως κατάλογος.</strong> Παρουσιάζει τα προϊόντα και τις τιμές του καταστήματος· οι αγορές γίνονται στο κατάστημα ή τηλεφωνικά στο <span className="tabular">{shop.phone}</span>. Οι online παραγγελίες δεν έχουν ανοίξει ακόμη· όταν ανοίξουν, θα ισχύουν όσα αναφέρονται στις σελίδες <Link href="/shipping-payments">Αποστολές & πληρωμές</Link> και <Link href="/returns">Επιστροφές & υπαναχώρηση</Link>.
@@ -57,6 +65,7 @@ export default async function TermsPage() {
 
           <h2>5. Πληρωμή, αποστολή, επιστροφές</h2>
           <p>Ισχύουν όσα αναφέρονται στις σελίδες <Link href="/shipping-payments">Αποστολές & πληρωμές</Link> και <Link href="/returns">Επιστροφές & υπαναχώρηση</Link>, οι οποίες αποτελούν αναπόσπαστο μέρος των παρόντων όρων.</p>
+          <p>Το δικαίωμα υπαναχώρησης το ασκείτε και online, από τη σελίδα <Link href="/withdraw">Υπαναχώρηση από τη σύμβαση</Link>, χωρίς λογαριασμό: λαμβάνετε αμέσως απόδειξη με e-mail.</p>
         </>
       )}
 

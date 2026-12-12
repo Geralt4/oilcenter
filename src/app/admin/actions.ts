@@ -11,7 +11,7 @@ import { hashPassword, randomToken, verifyPassword } from '@/lib/auth/password';
 import { newTotpSecret, totpStep } from '@/lib/auth/totp';
 import { createSession, createSudoSession, destroySession, destroySudoSession, getAdmin, hasSudoSession, requireAdmin, revokeAllSessions } from '@/lib/auth/session';
 import { db } from '@/lib/db';
-import { adminUsers, brands, categories, contactMessages, coupons, launchSignups, orderItems, orders, priceChanges, productImages, products, sales, unmatchedPayments, variants, type BaseType, type OrderStatus, type PaymentStatus } from '@/lib/db/schema';
+import { adminUsers, brands, categories, contactMessages, coupons, customers, launchSignups, orderItems, orders, priceChanges, productImages, products, sales, unmatchedPayments, variants, type BaseType, type OrderStatus, type PaymentStatus, type WithdrawalOutcome } from '@/lib/db/schema';
 import { orderStatusMail, sendMail } from '@/lib/email';
 import { forgetTarget } from '@/lib/discount-cleanup';
 import { cleanIds, hasTargets, type Targets } from '@/lib/discounts';
@@ -31,7 +31,9 @@ import { rebuildSearchTexts } from '@/lib/search-text';
 import { getSettings, saveSettingsGroup } from '@/lib/settings.server';
 import { invalidateSkroutzFeed } from '@/lib/skroutz-feed-cache';
 import { claimUpload, finishUpload, moveClaimed, readStagedText, releaseUpload } from '@/lib/uploads';
-import { normalizeText, parseAthensDate, parsePriceToCents, parseVolumeMl, slugify } from '@/lib/utils';
+import { formatAthensDate, formatDate, normalizeText, parseAthensDate, parsePriceToCents, parseVolumeMl, slugify } from '@/lib/utils';
+import { resendWithdrawalMail } from '@/lib/withdrawal-mail';
+import { attachWithdrawal as attachWithdrawalToOrder, detachWithdrawal as detachWithdrawalFromOrder, OUTCOME_LABELS, resolveWithdrawal as resolveWithdrawalRecord } from '@/lib/withdrawals';
 
 /* Every action below starts with requireAdmin(): page-level protection alone would not cover direct action calls. */
 
@@ -136,10 +138,11 @@ export async function loginAdmin(_prev: AdminFormState, fd: FormData): Promise<A
 
 // ─── Admin second factor (TOTP) ─────────────────────────────────────────────
 /**
- * Step 1: create (or replace) an unconfirmed secret. The owner scans the QR on the settings page.
- * Starting needs proof that the person at the keyboard is the account's owner, not just whoever holds the session cookie: the
- * current code while a factor is active, the current PASSWORD while there is none (the identity confirmation cannot be used
- * here: it needs a factor, and a factor is what is being created).
+ * Step 1: create (or replace a pending) unconfirmed secret. The owner scans the QR on the settings page.
+ * Starting needs the current PASSWORD, so that the person at the keyboard is the account's owner, not just whoever holds the
+ * session cookie (the identity confirmation cannot be used here: it needs a factor, and a factor is what is being created).
+ * An ACTIVE factor is never replaced here: the owner turns it off first (disableTotp: current code, all sessions end) and
+ * enrols again.
  */
 export async function beginTotpEnrollment(fd: FormData): Promise<void> {
   const me = await requireAdmin();
@@ -148,11 +151,11 @@ export async function beginTotpEnrollment(fd: FormData): Promise<void> {
   const limited = await rateLimit(`mfa-start:${await clientIp()}:${me.id}`, 8, 15 * 60 * 1000);
   if (!limited.ok) redirect('/admin/settings?mfa=rate');
   const [row] = await db.select({ secret: adminUsers.totpSecret, confirmedAt: adminUsers.totpConfirmedAt, passwordHash: adminUsers.passwordHash }).from(adminUsers).where(eq(adminUsers.id, me.id));
-  if (row?.confirmedAt) {
-    // Replacing an ACTIVE secret silently would let a stolen session swap in its own authenticator. Require a
-    // current code first (the UI only offers "enable" when nothing is active; this guards direct action calls).
-    if (!row.secret || !(await consumeTotp(me.id, row.secret, me.email, str(fd, 'totp')))) redirect('/admin/settings?mfa=wrong');
-  } else if (!row || !(await verifyPassword(String(fd.get('currentPassword') ?? ''), row.passwordHash))) {
+  // Replacing an ACTIVE secret here would switch 2FA off at once while the old sessions and the identity confirmation stay
+  // valid, and leave it off if the new code is never confirmed. The UI only offers "enable" when nothing is active; this
+  // guards direct action calls.
+  if (row?.confirmedAt) redirect('/admin/settings?mfa=active');
+  if (!row || !(await verifyPassword(String(fd.get('currentPassword') ?? ''), row.passwordHash))) {
     // No factor yet: a stolen session must not be able to enrol its own authenticator without the password
     redirect('/admin/settings?mfa=password');
   }
@@ -255,6 +258,42 @@ export async function removeAdmin(fd: FormData): Promise<void> {
   revalidatePath('/admin/settings');
 }
 
+// ─── Customer accounts ───────────────────────────────────────────────────────
+/**
+ * The privacy policy promises that a customer can ask for their account to be deleted at any time. The account row goes
+ * (name, phone, address, password, marketing choice); its sessions stop working at once, because getCustomer finds no row. The
+ * orders stay, as the tax law requires and the policy says, with their own copy of the buyer's details; orders.customer_id is
+ * set to NULL by its foreign key, and each order's history says what happened.
+ */
+export async function deleteCustomerAccount(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const admin = await requireAdmin();
+  if (!(await hasSudoSession())) return { ok: false, message: 'Επιβεβαιώστε πρώτα την ταυτότητά σας (κωδικός + κωδικός εφαρμογής) στην ενότητα «Επιβεβαίωση ταυτότητας».' };
+  const email = str(fd, 'customerEmail').toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(email)) return { ok: false, message: 'Γράψτε το e-mail του λογαριασμού.', fieldErrors: { customerEmail: 'Μη έγκυρο e-mail' } };
+  if (!bool(fd, 'confirmDelete')) return { ok: false, message: 'Τσεκάρετε ότι το ζήτησε ο πελάτης και ότι η διαγραφή είναι οριστική.', fieldErrors: { confirmDelete: 'Απαιτείται' } };
+  const actor = admin.name || admin.email;
+  const result = await db.transaction(async (tx) => {
+    const [customer] = await tx.select({ id: customers.id }).from(customers).where(eq(customers.email, email));
+    if (!customer) return null;
+    const linked = await tx.select({ id: orders.id }).from(orders).where(eq(orders.customerId, customer.id));
+    for (const { id } of linked) {
+      await addOrderEvent(id, 'account', 'Ο λογαριασμός του πελάτη διαγράφηκε μετά από αίτημά του. Η παραγγελία κρατείται, χωρίς σύνδεση με λογαριασμό.', actor, tx);
+    }
+    await tx.delete(customers).where(eq(customers.id, customer.id));
+    return { id: customer.id, orders: linked.length };
+  });
+  if (!result) return { ok: false, message: 'Δεν βρέθηκε λογαριασμός πελάτη με αυτό το e-mail.', fieldErrors: { customerEmail: 'Δεν βρέθηκε' } };
+  // the id, never the address: the log must not keep what was just deleted
+  console.log(`[admin] customer account ${result.id} deleted on request by admin ${admin.id}`);
+  return {
+    ok: true,
+    message:
+      result.orders === 0
+        ? 'Ο λογαριασμός διαγράφηκε. Δεν είχε παραγγελίες.'
+        : `Ο λογαριασμός διαγράφηκε. ${result.orders === 1 ? 'Η παραγγελία του κρατείται' : `Οι ${result.orders} παραγγελίες του κρατούνται`} για τη φορολογική νομοθεσία, χωρίς σύνδεση με λογαριασμό.`,
+  };
+}
+
 /**
  * Recovery for an administrator who lost their phone: clears the factor on ANOTHER account and signs that
  * account out. Your own account cannot be reset here — for yourself the code is still required, which keeps
@@ -316,6 +355,10 @@ const PAYMENT_STATUSES = Object.keys(PAYMENT_STATUS_LABELS) as PaymentStatus[];
 
 /** Thrown inside the order editor's transaction when the order moved on since the page was loaded: rolls everything back. */
 class StaleOrder extends Error {}
+/** …when a withdrawal declaration put the order on hold since the page was loaded. */
+class HeldOrder extends Error {}
+
+const HELD_MESSAGE = 'Η παραγγελία είναι σε αναμονή λόγω δήλωσης υπαναχώρησης. Χειριστείτε πρώτα τη δήλωση (πλαίσιο «Υπαναχώρηση» πιο κάτω), ακυρώστε την παραγγελία, ή τσεκάρετε «Προχώρησε την παραγγελία παρά τη δήλωση» αν ο πελάτης την ανακάλεσε.';
 
 export async function updateOrder(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
   const admin = await requireAdmin();
@@ -340,6 +383,29 @@ export async function updateOrder(_prev: AdminFormState, fd: FormData): Promise<
   const trackingCarrier = str(fd, 'trackingCarrier') || null;
   const trackingNumber = str(fd, 'trackingNumber') || null;
   const actor = admin.name || admin.email;
+  // An order on hold for a withdrawal (lib/withdrawals.ts) can be cancelled, but moves anywhere else only when the owner says
+  // so explicitly: the buyer said they do not want it.
+  const withdrawalOverride = bool(fd, 'withdrawalOverride');
+  if (statusEdited && status !== 'cancelled' && order.withdrawalHold && !withdrawalOverride) return { ok: false, message: HELD_MESSAGE };
+
+  // The receipt date starts the 14 days. Same stale-tab rule as the text fields: written only when changed from what the
+  // page showed, and only if the row still holds that. The form sends the loaded value as milliseconds ('' = none).
+  let receivedChange: { value: Date | null; guard: SQL } | null = null;
+  if (fd.has('receivedAt')) {
+    const askedDay = str(fd, 'receivedAt');
+    const loadedRaw = str(fd, 'loadedReceivedAt');
+    const loadedMs = loadedRaw && Number.isFinite(Number(loadedRaw)) ? Number(loadedRaw) : null;
+    if (loadedRaw && loadedMs === null) return { ok: false, message: staleMessage };
+    const loadedDay = fd.has('loadedReceivedAt') ? (loadedMs ? formatAthensDate(new Date(loadedMs)) : '') : formatAthensDate(order.receivedAt);
+    if (askedDay !== loadedDay) {
+      const value = askedDay ? parseAthensDate(askedDay, 'start') : null;
+      if (askedDay && !value) return { ok: false, message: 'Μη έγκυρη ημερομηνία παραλαβής.' };
+      if (value && value.getTime() > Date.now()) return { ok: false, message: 'Η ημερομηνία παραλαβής δεν μπορεί να είναι μελλοντική.' };
+      if (value && askedDay < formatAthensDate(order.createdAt)) return { ok: false, message: 'Η ημερομηνία παραλαβής δεν μπορεί να είναι πριν από την παραγγελία.' };
+      const guardMs = fd.has('loadedReceivedAt') ? loadedMs : (order.receivedAt?.getTime() ?? null);
+      receivedChange = { value, guard: guardMs === null ? isNull(orders.receivedAt) : eq(orders.receivedAt, new Date(guardMs)) };
+    }
+  }
 
   // The payment status is checked BEFORE anything is saved, so a refused change leaves the order exactly as it was.
   const asked = str(fd, 'paymentStatus') as PaymentStatus;
@@ -427,9 +493,28 @@ export async function updateOrder(_prev: AdminFormState, fd: FormData): Promise<
       } else if (status !== order.status) {
         // only from the status read above: the automatic release may have cancelled (and restocked) the order since, and a
         // write without this condition would bring it back with its stock already returned
-        const moved = await tx.update(orders).set({ status }).where(and(eq(orders.id, id), eq(orders.status, order.status))).returning({ id: orders.id });
-        if (moved.length === 0) throw new StaleOrder();
-        await addOrderEvent(id, 'status', `Κατάσταση: ${ORDER_STATUS_LABELS[order.status]} → ${ORDER_STATUS_LABELS[status]}.`, actor, tx);
+        // «Ολοκληρώθηκε» without a receipt date: today, so the 14 days have a start (the owner can correct it below)
+        const fillReceipt = status === 'completed' && !receivedChange && order.receivedAt === null;
+        const moved = await tx
+          .update(orders)
+          .set({ status, ...(fillReceipt ? { receivedAt: sql`COALESCE(${orders.receivedAt}, ${Date.now()})` } : {}) })
+          // a declaration that arrived after the page was loaded also stops this save (unless the owner ticked the override)
+          .where(and(eq(orders.id, id), eq(orders.status, order.status), withdrawalOverride ? undefined : eq(orders.withdrawalHold, false)))
+          .returning({ id: orders.id, withdrawalHold: orders.withdrawalHold });
+        if (moved.length === 0) {
+          const [nowRow] = await tx.select({ status: orders.status, withdrawalHold: orders.withdrawalHold }).from(orders).where(eq(orders.id, id));
+          throw nowRow && nowRow.status === order.status && nowRow.withdrawalHold ? new HeldOrder() : new StaleOrder();
+        }
+        await addOrderEvent(id, 'status', `Κατάσταση: ${ORDER_STATUS_LABELS[order.status]} → ${ORDER_STATUS_LABELS[status]}.${fillReceipt ? ' Ημερομηνία παραλαβής: σήμερα.' : ''}`, actor, tx);
+        if (withdrawalOverride && moved[0].withdrawalHold) {
+          await addOrderEvent(id, 'withdrawal', 'Η παραγγελία προχώρησε ενώ υπάρχει δήλωση υπαναχώρησης σε εκκρεμότητα (επιλογή του διαχειριστή).', actor, tx);
+        }
+      }
+
+      if (receivedChange) {
+        const saved = await tx.update(orders).set({ receivedAt: receivedChange.value }).where(and(eq(orders.id, id), receivedChange.guard)).returning({ id: orders.id });
+        if (saved.length === 0) throw new StaleOrder();
+        await addOrderEvent(id, 'shipping', receivedChange.value ? `Ημερομηνία παραλαβής από τον πελάτη: ${formatDate(receivedChange.value)}.` : 'Η ημερομηνία παραλαβής αφαιρέθηκε.', actor, tx);
       }
 
       if (Object.keys(textChanges).length > 0) {
@@ -442,6 +527,7 @@ export async function updateOrder(_prev: AdminFormState, fd: FormData): Promise<
     });
   } catch (err) {
     if (err instanceof StaleOrder) return { ok: false, message: staleMessage };
+    if (err instanceof HeldOrder) return { ok: false, message: HELD_MESSAGE };
     throw err;
   }
 
@@ -474,6 +560,56 @@ export async function resendOrderMails(fd: FormData): Promise<void> {
   revalidatePath('/admin');
   revalidatePath('/admin/orders');
   revalidatePath(`/admin/orders/${id}`);
+}
+
+// ─── Withdrawals ─────────────────────────────────────────────────────────────
+const OUTCOMES = Object.keys(OUTCOME_LABELS) as WithdrawalOutcome[];
+
+function revalidateWithdrawal(orderId: number | null) {
+  revalidatePath('/admin', 'layout');
+  revalidatePath('/admin/withdrawals');
+  if (orderId) revalidatePath(`/admin/orders/${orderId}`);
+}
+
+/** The owner has dealt with a declaration: refunded, not eligible, withdrawn by the buyer, duplicate. Lifts the order's hold once none is left. */
+export async function resolveWithdrawal(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const admin = await requireAdmin();
+  const outcome = str(fd, 'outcome') as WithdrawalOutcome;
+  if (!OUTCOMES.includes(outcome)) return { ok: false, message: 'Επιλέξτε τι έγινε με τη δήλωση.' };
+  const note = str(fd, 'resolutionNote').slice(0, 1000) || null;
+  if ((outcome === 'not_eligible' || outcome === 'refunded_partial') && !note) return { ok: false, message: 'Γράψτε σύντομα τον λόγο (θα τον χρειαστείτε αν ο πελάτης ρωτήσει).' };
+  const done = await resolveWithdrawalRecord(int(fd, 'id'), outcome, note, admin.name || admin.email);
+  revalidateWithdrawal(int(fd, 'orderId') || null);
+  return done ? { ok: true, message: 'Η δήλωση σημειώθηκε ως διεκπεραιωμένη.' } : { ok: false, message: 'Η δήλωση έχει ήδη διεκπεραιωθεί.' };
+}
+
+/** An unmatched declaration belongs to this order (the owner recognised it). */
+export async function attachWithdrawal(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const admin = await requireAdmin();
+  const number = str(fd, 'orderNumber');
+  if (!number) return { ok: false, message: 'Γράψτε τον αριθμό της παραγγελίας.' };
+  const result = await attachWithdrawalToOrder(int(fd, 'id'), number, admin.name || admin.email);
+  revalidateWithdrawal(null);
+  revalidatePath('/admin/orders', 'layout');
+  return result;
+}
+
+/** «Αποστολή ξανά»: the unsent mails of a declaration (receipt, notices), after the mail service is fixed. Says what happened. */
+export async function resendWithdrawalMails(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  await requireAdmin();
+  const { sent, unsent } = await resendWithdrawalMail(int(fd, 'id'));
+  revalidateWithdrawal(int(fd, 'orderId') || null);
+  if (unsent === 0) return { ok: true, message: sent === 1 ? 'Στάλθηκε.' : `Στάλθηκαν ${sent}.` };
+  return { ok: false, message: `${sent ? `Στάλθηκαν ${sent}, ` : ''}${unsent === 1 ? 'ένα δεν στάλθηκε' : `${unsent} δεν στάλθηκαν`} ακόμη: δείτε τον λόγο στη δήλωση (π.χ. λάθος διεύθυνση, ή η υπηρεσία e-mail δεν απαντά).` };
+}
+
+/** A wrong attachment is undone (the declaration becomes unmatched again). */
+export async function detachWithdrawal(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const admin = await requireAdmin();
+  const orderId = int(fd, 'orderId') || null;
+  const result = await detachWithdrawalFromOrder(int(fd, 'id'), admin.name || admin.email);
+  revalidateWithdrawal(orderId);
+  return result;
 }
 
 /** A paid payment that matched no order has been dealt with (refunded in the gateway, order created by hand, …). */

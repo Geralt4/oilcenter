@@ -5,6 +5,7 @@ import { Breadcrumbs } from '@/components/store/product-listing';
 import { getAdmin, getCustomer } from '@/lib/auth/session';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
+import { createFormChallenge } from '@/lib/spam-guard';
 import { requireOrdering } from '@/lib/catalogue-mode';
 
 export const metadata: Metadata = { title: 'Ολοκλήρωση παραγγελίας', robots: { index: false, follow: false } };
@@ -19,7 +20,12 @@ export default async function CheckoutPage() {
     return (
       <div className="container-page py-6 sm:py-8">
         <Breadcrumbs items={[{ name: 'Καλάθι', href: '/cart' }, { name: 'Ολοκλήρωση παραγγελίας', href: '/checkout' }]} />
-        <OrdersClosedNotice phone={settings.shop.phone} signup={settings.storefront.launchSignup} className="mt-6" />
+        <OrdersClosedNotice
+          phone={settings.shop.phone}
+          signup={settings.storefront.launchSignup}
+          signupChallenge={settings.storefront.launchSignup ? createFormChallenge('launch-signup') : undefined}
+          className="mt-6"
+        />
       </div>
     );
   }

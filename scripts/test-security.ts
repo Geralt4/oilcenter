@@ -20,13 +20,14 @@ async function main() {
   // Set BEFORE importing: the flag is read per call, but every module here should see the restricted deployment.
   process.env.COMMERCE_ENABLED = 'false';
   dir = await cloneDatabase('oc-sec-');
-  // Stub request-scoped Next APIs before importing app modules (needed by the order-lookup action tests below).
-  let currentIp = '203.0.113.10';
+  // Stub request-scoped Next APIs before importing app modules: clientIp() / getAdmin() in route handlers and actions,
+  // redirect() and after() for the order-lookup action. Each case sets its own client address in the header map.
+  const requestHeaders = new Map<string, string>();
   const headersPath = require.resolve('next/headers');
   require.cache[headersPath] = {
     id: headersPath, filename: headersPath, loaded: true,
     exports: {
-      headers: async () => new Headers({ 'x-forwarded-for': currentIp }),
+      headers: async () => ({ get: (name: string) => requestHeaders.get(name.toLowerCase()) ?? null }),
       cookies: async () => ({ get: () => undefined, set: () => undefined, delete: () => undefined }),
     },
   } as unknown as NodeJS.Module;
@@ -87,7 +88,7 @@ async function main() {
 
   let cardThrew = false;
   try {
-    await startCardPayment({ id: 1, number: 'OC-00001', accessToken: 'x', totalCents: 1000, email: 'a@b.gr', firstName: 'Α', lastName: 'Β', phone: '69' });
+    await startCardPayment({ number: 'OC-00001', totalCents: 1000, email: 'a@b.gr', firstName: 'Α', lastName: 'Β', phone: '69' });
   } catch {
     cardThrew = true;
   }
@@ -141,6 +142,28 @@ async function main() {
   check('after the 3rd recorded failure the 4th attempt is paused, with a retry time', !peeked.ok && peeked.retryAfterSec > 0, peeked);
   const stored = await client.execute('select count(*) as n from rate_limits');
   check('limit counters are persisted in the database', Number(stored.rows[0]?.n ?? 0) >= 2, stored.rows[0]);
+
+  // The housekeeping sweep must not reset a counter whose window is still running: the 24-hour cap on withdrawal receipts
+  // per address is the longest window in use. Age one spent 24-hour counter by 3 hours and one stale counter by 26 hours,
+  // then force a sweep (it runs at most once a minute, so the clock is moved past that).
+  const { createHash } = await import('node:crypto');
+  const hashKey = (key: string) => createHash('sha256').update(key).digest('hex');
+  const DAY = 24 * 60 * 60 * 1000;
+  for (let i = 0; i < 5; i++) await rateLimit('withdraw-to:sweep@example.com', 5, DAY);
+  await rateLimit('sweep:stale', 5, 60_000);
+  await client.execute({ sql: 'update rate_limits set window_start = window_start - ? where key = ?', args: [3 * 60 * 60 * 1000, hashKey('withdraw-to:sweep@example.com')] });
+  await client.execute({ sql: 'update rate_limits set window_start = window_start - ? where key = ?', args: [26 * 60 * 60 * 1000, hashKey('sweep:stale')] });
+  const realNow = Date.now;
+  Date.now = () => realNow() + 2 * 60_000;
+  try {
+    await rateLimit('sweep:trigger', 5, 60_000);
+  } finally {
+    Date.now = realNow;
+  }
+  const sixth = await rateLimit('withdraw-to:sweep@example.com', 5, DAY);
+  check('the sweep keeps a 24-hour counter that is 3 hours old: the 6th receipt that day is still refused', !sixth.ok, sixth);
+  const staleLeft = await client.execute({ sql: 'select count(*) as n from rate_limits where key = ?', args: [hashKey('sweep:stale')] });
+  check('the sweep still removes a counter older than every window (26 hours)', Number(staleLeft.rows[0]?.n) === 0, staleLeft.rows[0]);
 
   // A fresh process against the SAME database simulates a deploy/restart.
   const { execFileSync } = await import('node:child_process');
@@ -252,13 +275,38 @@ async function main() {
   check('…but http on the developer machine is fine', local.length === 0, local);
   const weird = cfg('x'.repeat(48), 'https://www.oilcenter.gr', 'maybe');
   check('a nonsense COMMERCE_ENABLED is reported', weird.some((p) => p.includes('COMMERCE_ENABLED')), weird);
+  const mailEnv = ['RESEND_API_KEY', 'MAIL_FROM', 'SMTP_HOST', 'COMMERCE_ENABLED', 'SITE_PASSWORD'] as const;
+  const savedMail = Object.fromEntries(mailEnv.map((n) => [n, process.env[n]]));
+  const withMail = (env: Partial<Record<(typeof mailEnv)[number], string>>) => {
+    for (const n of mailEnv) delete process.env[n];
+    for (const [n, v] of Object.entries(env)) process.env[n] = v;
+  };
+  withMail({ RESEND_API_KEY: 're_test', MAIL_FROM: 'Oil Center <no-reply@oilcenter.gr>' });
   const good = cfg('x'.repeat(48), 'https://www.oilcenter.gr', 'false');
   check('a complete production configuration passes', good.length === 0, good);
 
+  // A public site must send mail: the withdrawal receipt is owed at once, whatever COMMERCE_ENABLED says
+  const mailProblems = (env: Partial<Record<(typeof mailEnv)[number], string>>, site = 'https://www.oilcenter.gr', commerce = 'true') => {
+    withMail(env);
+    return cfg('x'.repeat(48), site, commerce).filter((p) => /mail service|MAIL_FROM/.test(p));
+  };
+  const noMail = mailProblems({});
+  check('public site with commerce on and without Resend or SMTP → boot-stopping problem', noMail.length === 1 && noMail[0].includes('RESEND_API_KEY or SMTP_HOST'), noMail);
+  check('…with commerce off it does not stop the boot (a catalogue site must keep running)', mailProblems({}, 'https://www.oilcenter.gr', 'false').length === 0);
+  const { checkProductionWarnings: warningsNow } = await import('../src/lib/startup-check');
+  withMail({ COMMERCE_ENABLED: 'false' });
+  process.env.SITE_URL = 'https://www.oilcenter.gr';
+  const offWarnings = warningsNow().filter((w) => w.includes('/withdraw'));
+  check('…but it is warned about at every boot (earlier buyers are still owed withdrawal receipts)', offWarnings.length === 1, offWarnings);
+  check('…a blank SMTP_HOST counts as unset', mailProblems({ SMTP_HOST: '  ' }).length === 1);
+  check('…SMTP alone is enough', mailProblems({ SMTP_HOST: 'smtp.example.gr' }).length === 0);
+  const resendNoFrom = mailProblems({ RESEND_API_KEY: 're_test', MAIL_FROM: '  ' });
+  check('public site with Resend and a blank MAIL_FROM → boot-stopping problem naming MAIL_FROM', resendNoFrom.length === 1 && resendNoFrom[0].includes('MAIL_FROM'), resendNoFrom);
+  check('…SMTP next to it does not help (Resend wins in email.ts)', mailProblems({ RESEND_API_KEY: 're_test', SMTP_HOST: 'smtp.example.gr' }).length === 1);
+  check('the developer machine may use the file fallback', mailProblems({}, 'http://localhost:3000').length === 0);
+
   // Non-fatal warning: Resend without MAIL_FROM while commerce is on
   const { checkProductionWarnings } = await import('../src/lib/startup-check');
-  const mailEnv = ['RESEND_API_KEY', 'MAIL_FROM', 'SMTP_HOST', 'COMMERCE_ENABLED'] as const;
-  const savedMail = Object.fromEntries(mailEnv.map((n) => [n, process.env[n]]));
   const warnWith = (env: Partial<Record<(typeof mailEnv)[number], string>>): string[] => {
     for (const n of mailEnv) delete process.env[n];
     for (const [n, v] of Object.entries(env)) process.env[n] = v;
@@ -278,12 +326,15 @@ async function main() {
   check('no warning when mail goes through SMTP', smtpOnly.length === 0, smtpOnly);
   const fileFallback = warnWith({});
   check('no warning with the file fallback (no Resend, no SMTP)', fileFallback.length === 0, fileFallback);
-  const fatalToo = (() => {
-    for (const n of mailEnv) delete process.env[n];
-    process.env.RESEND_API_KEY = 're_test';
-    return cfg('x'.repeat(48), 'https://www.oilcenter.gr', undefined);
+  const fatalLocal = (() => {
+    withMail({ RESEND_API_KEY: 're_test' });
+    return cfg('x'.repeat(48), 'http://localhost:3000', undefined);
   })();
-  check('the warning is not a boot-stopping problem', fatalToo.length === 0, fatalToo);
+  check('on the developer machine the warning is not a boot-stopping problem', fatalLocal.length === 0, fatalLocal);
+  const curtain = warnWith({ RESEND_API_KEY: 're_test', MAIL_FROM: 'Oil Center <no-reply@oilcenter.gr>', SITE_PASSWORD: 'preview' });
+  check('SITE_PASSWORD while commerce is on → a warning (the curtain hides /withdraw)', curtain.length === 1 && curtain[0].includes('SITE_PASSWORD'), curtain);
+  const curtainCatalogue = warnWith({ RESEND_API_KEY: 're_test', MAIL_FROM: 'Oil Center <no-reply@oilcenter.gr>', SITE_PASSWORD: 'preview', COMMERCE_ENABLED: 'false' });
+  check('…not in catalogue mode', curtainCatalogue.length === 0, curtainCatalogue);
 
   // The two e-mail lines of the admin dashboard are worked out together and must not contradict each other.
   const { mailDashboardLines } = await import('../src/lib/startup-check');
@@ -807,13 +858,50 @@ async function main() {
   }
 
   console.log('Request-size boundaries');
-  const { readJsonLimited } = await import('../src/lib/form-size');
+  const { readJsonLimited, readTextLimited } = await import('../src/lib/form-size');
+  const okText = await readTextLimited(new Request('http://localhost/x', { method: 'POST', body: '{"OrderCode":9515982136481235}' }), 1024);
+  check('readTextLimited returns valid UTF-8 raw text within the cap', okText.ok && okText.text === '{"OrderCode":9515982136481235}');
+  const bigText = await readTextLimited(new Request('http://localhost/x', { method: 'POST', body: 'x'.repeat(5000) }), 1024);
+  check('readTextLimited refuses an oversized streamed body', !bigText.ok && bigText.tooLarge);
   const okBody = await readJsonLimited(new Request('http://localhost/x', { method: 'POST', body: JSON.stringify({ lines: [] }), headers: { 'Content-Type': 'application/json' } }), 1024);
   check('valid JSON within the cap is parsed', okBody.ok && JSON.stringify(okBody.value) === '{"lines":[]}');
   const bigBody = await readJsonLimited(new Request('http://localhost/x', { method: 'POST', body: 'x'.repeat(5000) }), 1024);
   check('an oversized streamed body is refused', !bigBody.ok && bigBody.tooLarge);
   const badJson = await readJsonLimited(new Request('http://localhost/x', { method: 'POST', body: '{not json' }), 1024);
   check('malformed JSON is refused separately from an oversized body', !badJson.ok && !badJson.tooLarge);
+
+  {
+    const { POST: postTrack } = await import('../src/app/api/t/route');
+    const savedFlag = process.env.COMMERCE_ENABLED;
+    delete process.env.COMMERCE_ENABLED;
+    requestHeaders.set('x-forwarded-for', '198.51.100.201');
+    try {
+      const cartBig = await postCart(new Request('http://localhost/api/cart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lines: [], pad: 'x'.repeat(33 * 1024) }) }));
+      const cartBigBody = await cartBig.json();
+      const trackBigPayload = JSON.stringify({ t: 'view', path: '/', ref: 'x'.repeat(5 * 1024) });
+      const trackBig = await postTrack(new Request('http://localhost/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: trackBigPayload }));
+      const trackBigBody = await trackBig.json();
+      check('/api/t answers an oversized body identically to /api/cart (413 too_large)', trackBig.status === 413 && trackBig.status === cartBig.status && JSON.stringify(trackBigBody) === JSON.stringify(cartBigBody) && trackBigBody.error === 'too_large', { cart: [cartBig.status, cartBigBody], track: [trackBig.status, trackBigBody] });
+
+      const streamedTrackBig = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(trackBigPayload));
+          controller.close();
+        },
+      });
+      const trackStreamed = await postTrack(new Request('http://localhost/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: streamedTrackBig, duplex: 'half' } as RequestInit));
+      const trackStreamedBody = await trackStreamed.json();
+      check('/api/t also refuses a streamed body over 4 KB without Content-Length', trackStreamed.status === 413 && trackStreamedBody.error === 'too_large', { status: trackStreamed.status, body: trackStreamedBody });
+
+      const trackSmall = await postTrack(new Request('http://localhost/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: JSON.stringify({ t: 'click', what: 'call' }) }));
+      const trackBad = await postTrack(new Request('http://localhost/api/t', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }, body: '{bad json' }));
+      check('/api/t still answers 204 for valid and malformed small beacons', trackSmall.status === 204 && trackBad.status === 204, [trackSmall.status, trackBad.status]);
+    } finally {
+      requestHeaders.delete('x-forwarded-for');
+      if (savedFlag === undefined) delete process.env.COMMERCE_ENABLED;
+      else process.env.COMMERCE_ENABLED = savedFlag;
+    }
+  }
 
   console.log('Staged admin uploads');
   const path = (await import('node:path')).default;
@@ -1220,7 +1308,7 @@ async function main() {
     const outboxDir = path.join(dir, 'lookup-mail', 'outbox');
     const listMail = async () => (await readdir(outboxDir).catch(() => [] as string[])).sort();
     const runLookup = async (ip: string, number: string, email: string): Promise<string> => {
-      currentIp = ip;
+      requestHeaders.set('x-forwarded-for', ip);
       const fd = new FormData();
       fd.set('number', number);
       fd.set('email', email);
@@ -1372,6 +1460,281 @@ async function main() {
       ] as const) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;
       }
+      requestHeaders.delete('x-forwarded-for');
+    }
+  }
+
+  console.log('Public form anti-spam guard');
+  {
+    const { createHash } = await import('node:crypto');
+    const { contactMessages, launchSignups } = await import('../src/lib/db/schema');
+    const { FORM_GUARD_FIELDS, hasLeadingZeroBits, sha256, solvePow, solvePowSync } = await import('../src/lib/pow');
+    const { ipKey } = await import('../src/lib/rate-limit');
+    const {
+      CHALLENGE_TTL_MS,
+      MIN_FILL_MS,
+      consumeFormNonce,
+      createFormChallenge,
+      detectEnquirySpam,
+      extractExternalUrls,
+      hasPersonNameLetters,
+      verifyFormGuard,
+    } = await import('../src/lib/spam-guard');
+    const { getSettings, saveSettingsGroup } = await import('../src/lib/settings.server');
+    const { sendContactMessage } = await import('../src/app/(store)/contact/actions');
+    const { sendVehicleEnquiry } = await import('../src/app/(store)/find-my-oil/actions');
+    const { sendQuoteRequest } = await import('../src/app/(store)/professionals/actions');
+    const { signupForLaunch } = await import('../src/app/(store)/checkout/signup-actions');
+
+    const saved = { secret: process.env.AUTH_SECRET, data: process.env.DATA_DIR, resend: process.env.RESEND_API_KEY, smtp: process.env.SMTP_HOST };
+    process.env.AUTH_SECRET = 'spam-guard-test-secret-at-least-32-characters-long';
+    process.env.DATA_DIR = path.join(dir, 'spam-guard-data');
+    delete process.env.RESEND_API_KEY;
+    delete process.env.SMTP_HOST;
+
+    try {
+      // 1. Pure-JS SHA-256 matches Node crypto byte-for-byte
+      const vectors = ['', 'abc', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'a'.repeat(130), 'Λάδι κινητήρα 5W-30 · Oil Center'];
+      const shaMatches = vectors.every((v) => Buffer.from(sha256(v)).equals(createHash('sha256').update(v, 'utf8').digest()));
+      check('pure-JS SHA-256 matches Node crypto on ASCII, block-boundary and Greek UTF-8 inputs', shaMatches);
+      check(
+        'hasLeadingZeroBits checks byte and sub-byte boundaries accurately',
+        hasLeadingZeroBits(new Uint8Array([0, 0x01, 0xff]), 15) &&
+          !hasLeadingZeroBits(new Uint8Array([0, 0x02, 0x00]), 15) &&
+          hasLeadingZeroBits(new Uint8Array([0, 0, 0xff]), 16) &&
+          !hasLeadingZeroBits(new Uint8Array([0, 0x01, 0x00]), 16),
+      );
+      const solvedSync = solvePowSync('0123456789abcdef0123456789abcdef', 12);
+      const solvedAsync = await solvePow('0123456789abcdef0123456789abcdef', 12);
+      const nodeDigest = createHash('sha256').update(`0123456789abcdef0123456789abcdef:${solvedSync}`).digest();
+      check('solvePow (sync and async) finds a valid solution verified by Node SHA-256', solvedSync === solvedAsync && hasLeadingZeroBits(nodeDigest, 12), { solvedSync, solvedAsync });
+      const abort = new AbortController();
+      abort.abort();
+      check('solvePow returns null when aborted before finishing', (await solvePow('deadbeefdeadbeefdeadbeefdeadbeef', 20, abort.signal)) === null);
+
+      // 2. IPv6 /64 normalization
+      check(
+        'ipKey keeps IPv4 intact and normalises IPv6 addresses to their /64 prefix',
+        ipKey('203.0.113.5') === '203.0.113.5' &&
+          ipKey('2001:db8:1:2::1') === '2001:db8:1:2::/64' &&
+          ipKey('2001:0db8:0001:0002:abcd:ef01:2345:6789') === '2001:db8:1:2::/64' &&
+          ipKey('2001:db8:1:3::1') !== '2001:db8:1:2::/64',
+      );
+      check(
+        'ipKey counts an IPv4 address in IPv6 form (::ffff:…) as that IPv4 address, not as one /64 for every IPv4 visitor',
+        ipKey('::ffff:203.0.113.5') === '203.0.113.5' && ipKey('::FFFF:198.51.100.7') === '198.51.100.7' && ipKey('::ffff:203.0.113.5') !== ipKey('::ffff:198.51.100.7'),
+        [ipKey('::ffff:203.0.113.5'), ipKey('::ffff:198.51.100.7')],
+      );
+
+      // 3. Challenge verification layers (honeypot, token, timing, PoW, expiry refresh, single-use nonce)
+      const t0 = 1_770_000_000_000;
+      const makeSolvedForm = (form: 'contact' | 'oil-finder' | 'quote' | 'launch-signup', issuedAt = t0, diff = 10) => {
+        const ch = createFormChallenge(form, { now: issuedAt, difficulty: diff });
+        const pow = solvePowSync(ch.salt, ch.difficulty);
+        const fd = new FormData();
+        fd.set(FORM_GUARD_FIELDS.token, ch.token);
+        fd.set(FORM_GUARD_FIELDS.pow, pow);
+        return { ch, pow, fd };
+      };
+
+      const valid = makeSolvedForm('contact');
+      const okGuard = await verifyFormGuard('contact', valid.fd, t0 + MIN_FILL_MS.contact + 500);
+      check('a valid aged token with solved PoW passes verifyFormGuard', okGuard.status === 'ok', okGuard);
+
+      const hpWeb = makeSolvedForm('contact');
+      hpWeb.fd.set(FORM_GUARD_FIELDS.honeypotWebsite, 'https://spam.example');
+      const hpWebRes = await verifyFormGuard('contact', hpWeb.fd, t0 + 10_000);
+      check('filling the legacy website honeypot is flagged as spam', hpWebRes.status === 'spam' && hpWebRes.reason === 'honeypot', hpWebRes);
+
+      const hpFax = makeSolvedForm('contact');
+      hpFax.fd.set(FORM_GUARD_FIELDS.honeypotFax, '249431827');
+      const hpFaxRes = await verifyFormGuard('contact', hpFax.fd, t0 + 10_000);
+      check('filling the secondary fax_number honeypot is flagged as spam', hpFaxRes.status === 'spam' && hpFaxRes.reason === 'honeypot', hpFaxRes);
+
+      const missingTok = await verifyFormGuard('contact', new FormData(), t0 + 10_000);
+      check('missing token is flagged as invalid_token', missingTok.status === 'spam' && missingTok.reason === 'invalid_token', missingTok);
+
+      const tampered = makeSolvedForm('contact');
+      tampered.fd.set(FORM_GUARD_FIELDS.token, `${tampered.ch.token}x`);
+      const tamperedRes = await verifyFormGuard('contact', tampered.fd, t0 + 10_000);
+      check('tampered token signature is refused', tamperedRes.status === 'spam' && tamperedRes.reason === 'invalid_token', tamperedRes);
+
+      const wrongForm = makeSolvedForm('launch-signup');
+      const wrongFormRes = await verifyFormGuard('contact', wrongForm.fd, t0 + 10_000);
+      check('a token minted for another form cannot be used on /contact', wrongFormRes.status === 'spam' && wrongFormRes.reason === 'invalid_token', wrongFormRes);
+
+      const fast = makeSolvedForm('contact');
+      const fastRes = await verifyFormGuard('contact', fast.fd, t0 + MIN_FILL_MS.contact - 500);
+      check('submitting faster than the minimum fill time is flagged as too_fast', fastRes.status === 'spam' && fastRes.reason === 'too_fast', fastRes);
+
+      const badPow = makeSolvedForm('contact');
+      badPow.fd.set(FORM_GUARD_FIELDS.pow, 'not-a-number');
+      const badPowRes = await verifyFormGuard('contact', badPow.fd, t0 + 10_000);
+      check('invalid or missing PoW is flagged as invalid_pow', badPowRes.status === 'spam' && badPowRes.reason === 'invalid_pow', badPowRes);
+
+      const expired = makeSolvedForm('contact');
+      const expiredAt = t0 + CHALLENGE_TTL_MS + 1_000;
+      const expiredRes = await verifyFormGuard('contact', expired.fd, expiredAt);
+      let refreshedWorks = false;
+      if (expiredRes.status === 'expired') {
+        const retryFd = new FormData();
+        retryFd.set(FORM_GUARD_FIELDS.token, expiredRes.freshChallenge.token);
+        retryFd.set(FORM_GUARD_FIELDS.pow, solvePowSync(expiredRes.freshChallenge.salt, expiredRes.freshChallenge.difficulty));
+        // A real visitor clicking Submit right after seeing the expired notice must not trip too_fast.
+        refreshedWorks = (await verifyFormGuard('contact', retryFd, expiredAt + 500)).status === 'ok';
+      }
+      check('an expired token returns a fresh challenge that works right away on retry', expiredRes.status === 'expired' && refreshedWorks, expiredRes);
+
+      // Single-use nonce replay protection
+      if (okGuard.status === 'ok') {
+        const firstBurn = await consumeFormNonce(okGuard.nonce);
+        const secondBurn = await consumeFormNonce(okGuard.nonce);
+        const replayedGuard = await verifyFormGuard('contact', valid.fd, t0 + 10_000);
+        check('a nonce can be consumed once and any replay is caught', firstBurn && !secondBurn && replayedGuard.status === 'spam' && replayedGuard.reason === 'replay', { firstBurn, secondBurn, replayedGuard });
+      }
+
+      // 4. Field & content spam heuristics
+      check('digits-only bot names fail hasPersonNameLetters while Greek and Latin names pass', !hasPersonNameLetters('249431827') && !hasPersonNameLetters('---') && hasPersonNameLetters('Ηλίας') && hasPersonNameLetters('John Smith'));
+      check(
+        'extractExternalUrls ignores oilcenter.gr links and oil grades while catching external URLs',
+        extractExternalUrls('Δείτε https://www.oilcenter.gr/product/castrol-edge-5w-30 και MB 229.51').length === 0 &&
+          extractExternalUrls('Try https://ultraleadgeneration.com and www.boostleadgen.com/demo').length === 2,
+      );
+
+      const boostLeadGenMessage = [
+        'Hi there,',
+        "You're reading this because I just filled in your contact form. If I were a customer, the clock would already be ticking.",
+        'An MIT study found that calling a online lead within 5 minutes rather than 30 makes you 100 times more likely to connect with them.',
+        '2. Our AI voice agent. It answers their questions, finds out what they need and books the appointment.',
+        'Try it: go to https://ultraleadgeneration.com, click the blue phone icon.',
+        'The first 14 days are free. No credit card is needed on our Basic plan.',
+        'Not a fit? Unsubscribe here: https://ultraleadgeneration.com/unsubscribe.aspx?d=oilcenter.gr',
+      ].join('\n\n');
+      check('the reported boostleadgen / ultraleadgeneration spam pitch is caught', detectEnquirySpam({ subject: 'A note about your website form', message: boostLeadGenMessage }) !== null);
+      check('a variant without the unsubscribe footer (pitch + 1 external URL) is still caught', detectEnquirySpam({ subject: 'A note about your website form', message: 'I just filled in your contact form. Visit https://ultraleadgeneration.com for a demo.' }) === 'outreach_url');
+      check('a linkless cold-outreach pitch with multiple outreach signals is still caught', detectEnquirySpam({ subject: 'A note about your website form', message: 'Our AI voice agent calls every online lead. The first 14 days are free and no credit card is needed.' }) === 'outreach_pitch');
+      check('HTML and BBCode links are caught', detectEnquirySpam({ message: 'Check <a href="https://spam.example">this</a>' }) === 'html_links' && detectEnquirySpam({ message: '[url=https://spam.example]offer[/url]' }) === 'html_links');
+      check('two external URLs are caught', detectEnquirySpam({ message: 'See https://one.example and https://two.example' }) === 'multiple_urls');
+
+      check('ordinary Greek enquiry passes', detectEnquirySpam({ subject: 'Λάδι για Toyota Yaris 2018', message: 'Καλησπέρα, έχω Toyota Yaris 1.33 βενζίνη του 2018. Ποιο λάδι 0W-20 προτείνετε;' }) === null);
+      check('Greek enquiry with two oilcenter.gr product links passes', detectEnquirySpam({ message: 'Ποιο ταιριάζει καλύτερα; https://www.oilcenter.gr/product/castrol-edge-5w-30-ll ή https://oilcenter.gr/product/motul-8100' }) === null);
+      check('Greek enquiry with one external manufacturer datasheet link passes', detectEnquirySpam({ message: 'Φέρνετε αυτό το πρόσθετο; https://www.liqui-moly.com/en/cera-tec-p000017.html' }) === null);
+      check('genuine English customer enquiry passes', detectEnquirySpam({ subject: 'Castrol Edge 5W-30', message: 'Hello, I am visiting Thessaloniki and need 5L of Castrol Edge 5W-30 LL for my Audi A3. Do you have it in stock?' }) === null);
+
+      // 5. End-to-end server actions on the throwaway database
+      requestHeaders.set('x-forwarded-for', '198.51.100.220');
+      const infoLogs: string[] = [];
+      const realInfo = console.info;
+      console.info = (...args: unknown[]) => void infoLogs.push(args.map(String).join(' '));
+      const countMessages = async () => (await db.select().from(contactMessages)).length;
+      const countSignups = async () => (await db.select().from(launchSignups)).length;
+      const agedToken = (form: 'contact' | 'oil-finder' | 'quote' | 'launch-signup') => {
+        const ch = createFormChallenge(form, { now: Date.now() - MIN_FILL_MS[form] - 2_000, difficulty: 8 });
+        return { token: ch.token, pow: solvePowSync(ch.salt, ch.difficulty) };
+      };
+
+      const msgBefore = await countMessages();
+      try {
+        // Raw bot POST without token/PoW → pretends success, stores nothing, logs redacted line
+        const rawBot = new FormData();
+        rawBot.set('name', 'Shela');
+        rawBot.set('email', 'hello@boostleadgen.com');
+        rawBot.set('subject', 'A note about your website form');
+        rawBot.set('message', boostLeadGenMessage);
+        const rawBotRes = await sendContactMessage(null, rawBot);
+        check('raw bot POST to /contact pretends success and stores nothing', rawBotRes?.ok === true && (await countMessages()) === msgBefore, rawBotRes);
+        check('spam log is redacted (no e-mail or subject in the log)', infoLogs.some((l) => l.includes('[spam] blocked contact submission (invalid_token)')) && !infoLogs.some((l) => l.includes('boostleadgen') || l.includes('website form')), infoLogs);
+
+        // Even with a valid aged token + PoW, digits-only name 249431827 fails validation (never stored)
+        const digitsGuard = agedToken('contact');
+        const digitsFd = new FormData();
+        digitsFd.set(FORM_GUARD_FIELDS.token, digitsGuard.token);
+        digitsFd.set(FORM_GUARD_FIELDS.pow, digitsGuard.pow);
+        digitsFd.set('name', '249431827');
+        digitsFd.set('email', 'hello@boostleadgen.com');
+        digitsFd.set('subject', 'A note about your website form');
+        digitsFd.set('message', boostLeadGenMessage);
+        const digitsRes = await sendContactMessage(null, digitsFd);
+        check('digits-only name «249431827» fails validation and stores nothing', digitsRes?.ok === false && Boolean(digitsRes.fieldErrors?.name) && (await countMessages()) === msgBefore, digitsRes);
+
+        // With valid aged token + PoW + lettered name, boostleadgen content is silently dropped and nonce burned
+        digitsFd.set('name', 'Shela');
+        const contentSpamRes = await sendContactMessage(null, digitsFd);
+        check('boostleadgen pitch with solved PoW is silently dropped and writes no DB row', contentSpamRes?.ok === true && (await countMessages()) === msgBefore, contentSpamRes);
+        // The nonce was burned by the content-spam block, so reusing the same token for a clean message also fails
+        digitsFd.set('name', 'Γιώργος Παπαδόπουλος');
+        digitsFd.set('email', 'giorgos@example.gr');
+        digitsFd.set('subject', 'Λάδι 5W-30');
+        digitsFd.set('message', 'Καλησπέρα, έχετε Castrol Edge 5W-30 σε συσκευασία 4 λίτρων;');
+        const afterSpamReplay = await sendContactMessage(null, digitsFd);
+        check('…and burning the nonce stops the bot from reusing that token', afterSpamReplay?.ok === true && (await countMessages()) === msgBefore);
+
+        // Genuine customer: makes an e-mail typo first, fixes it, and succeeds with the SAME token; replay is dropped
+        const realGuard = agedToken('contact');
+        const realFd = new FormData();
+        realFd.set(FORM_GUARD_FIELDS.token, realGuard.token);
+        realFd.set(FORM_GUARD_FIELDS.pow, realGuard.pow);
+        realFd.set('name', 'Γιώργος Παπαδόπουλος');
+        realFd.set('email', 'not-an-email');
+        realFd.set('subject', 'Λάδι για Yaris');
+        realFd.set('message', 'Καλησπέρα, τι λάδι 0W-20 προτείνετε για Toyota Yaris 2018 βενζίνη;');
+        const typoRes = await sendContactMessage(null, realFd);
+        check('a real customer with a mistyped e-mail gets a normal field error (nonce kept)', typoRes?.ok === false && Boolean(typoRes.fieldErrors?.email) && (await countMessages()) === msgBefore, typoRes);
+        realFd.set('email', 'giorgos@example.gr');
+        const realRes = await sendContactMessage(null, realFd);
+        check('…fixing the typo and re-submitting with the same token saves the message', realRes?.ok === true && (await countMessages()) === msgBefore + 1, realRes);
+        const replayReal = await sendContactMessage(null, realFd);
+        check('…and replaying the same submitted form saves nothing a second time', replayReal?.ok === true && (await countMessages()) === msgBefore + 1);
+
+        // Oil-finder & professionals & launch-signup all enforce the guard too
+        const finderBot = new FormData();
+        finderBot.set('make', 'Toyota'); finderBot.set('model', 'Yaris'); finderBot.set('year', '2018');
+        finderBot.set('cc', '1364'); finderBot.set('power', '90 PS'); finderBot.set('name', 'Νίκος'); finderBot.set('phone', '6900000000');
+        const finderBotRes = await sendVehicleEnquiry(null, finderBot);
+        check('unprotected bot POST to /find-my-oil is silently dropped', finderBotRes?.ok === true && (await countMessages()) === msgBefore + 1);
+        const finderGuard = agedToken('oil-finder');
+        finderBot.set(FORM_GUARD_FIELDS.token, finderGuard.token);
+        finderBot.set(FORM_GUARD_FIELDS.pow, finderGuard.pow);
+        const finderOkRes = await sendVehicleEnquiry(null, finderBot);
+        check('genuine /find-my-oil submission with valid guard is stored', finderOkRes?.ok === true && (await countMessages()) === msgBefore + 2, finderOkRes);
+
+        const sfBefore = (await getSettings()).storefront;
+        await saveSettingsGroup('storefront', { ...sfBefore, b2bPage: true, launchSignup: true, ordersEnabled: false });
+        try {
+          const quoteBot = new FormData();
+          quoteBot.set('business', 'Auto Service'); quoteBot.set('name', 'Κώστας'); quoteBot.set('phone', '6900000000');
+          quoteBot.set('email', 'garage@example.gr'); quoteBot.set('message', 'Θέλουμε προσφορά για βαρέλια 5W-30 C3.');
+          const quoteBotRes = await sendQuoteRequest(null, quoteBot);
+          check('unprotected bot POST to /professionals is silently dropped', quoteBotRes?.ok === true && (await countMessages()) === msgBefore + 2);
+          const quoteGuard = agedToken('quote');
+          quoteBot.set(FORM_GUARD_FIELDS.token, quoteGuard.token);
+          quoteBot.set(FORM_GUARD_FIELDS.pow, quoteGuard.pow);
+          const quoteOkRes = await sendQuoteRequest(null, quoteBot);
+          check('genuine /professionals submission with valid guard is stored', quoteOkRes?.ok === true && (await countMessages()) === msgBefore + 3, quoteOkRes);
+
+          const signupsBefore = await countSignups();
+          const signupBot = new FormData();
+          signupBot.set('email', 'bot-signup@example.invalid');
+          signupBot.set('consent', 'on');
+          const signupBotRes = await signupForLaunch(null, signupBot);
+          check('unprotected bot POST to launch signup is silently dropped', signupBotRes?.ok === true && (await countSignups()) === signupsBefore);
+          const signupGuard = agedToken('launch-signup');
+          signupBot.set(FORM_GUARD_FIELDS.token, signupGuard.token);
+          signupBot.set(FORM_GUARD_FIELDS.pow, signupGuard.pow);
+          const signupOkRes = await signupForLaunch(null, signupBot);
+          check('genuine launch signup with valid guard is stored', signupOkRes?.ok === true && (await countSignups()) === signupsBefore + 1, signupOkRes);
+        } finally {
+          await saveSettingsGroup('storefront', sfBefore);
+        }
+      } finally {
+        console.info = realInfo;
+        requestHeaders.delete('x-forwarded-for');
+      }
+    } finally {
+      if (saved.secret === undefined) delete process.env.AUTH_SECRET; else process.env.AUTH_SECRET = saved.secret;
+      if (saved.data === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = saved.data;
+      if (saved.resend === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = saved.resend;
+      if (saved.smtp === undefined) delete process.env.SMTP_HOST; else process.env.SMTP_HOST = saved.smtp;
     }
   }
 

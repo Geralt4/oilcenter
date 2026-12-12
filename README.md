@@ -28,13 +28,14 @@ Admin login = `ADMIN_EMAIL` / `ADMIN_PASSWORD` from `.env.local`. Change the pas
 | `npm run db:generate` | create a new migration after editing `src/lib/db/schema.ts` |
 | `npm run admin:create -- <email> <password> [name]` | add an admin or reset a password |
 | `npm run catalog:build` | rebuild `catalog/catalog.json` + `public/catalog/*.webp` from the client's photos |
-| `npm run test:orders` | order logic, incl. availability and payment outcomes, the confirmation-mail state the order page reads, the checkout's length limits, the footer's service line and the Stripe return link with its per-address limit (runs on a throwaway snapshot of the DB) — 355 checks |
-| `npm run test:viva` | Viva adapter with a mocked `fetch`: create, return, webhook, IP allow-list, unmatched payments — 198 checks |
+| `npm run test:orders` | order logic, incl. availability and payment outcomes, the confirmation-mail state the order page reads, the checkout's length limits, and the footer's service line (runs on a throwaway snapshot of the DB) — 324 checks |
+| `npm run test:viva` | Viva adapter with a mocked `fetch`: create, return, webhook, pending payments, timeouts, IP allow-list, unmatched payments — 228 checks |
 | `npm run test:admin` | admin actions: prices and CSV round trip, sales, coupons, orders and payment review, categories, product sizes, IBANs, the settings behind the identity confirmation, a password change with 2FA, a sign-in crossed by each change that ends the sessions of an account, customer and admin sign-in and password-reset limits, given-up payment mails, registration and account activation, products with history kept, `create-admin`, `skroutz-prices --force`, and the data patches (a failing one, their order, a retry giving the result of a clean run, the dashboard record, the copied Google texts, the dead safety data sheet link and the «Ανταλλακτικά» categories) — 466 checks |
+| `npm run test:withdrawals` | the withdrawal function: the signed review step, the stored statement, replays and the limit, matching (link, account, number + e-mail, none), the hold against payments, releases and admin moves, the receipt date and the 14 days across a clock change, the mails and their retries, the per-address and site-wide limits, detaching a wrong match, the deadline moved past weekends and Greek holidays — 78 checks |
 | `npm run test:catalog` | catalogue data, search, sizes and hazard tables, the saved cart and favourites (tabs, migration), the checkout draft and the product title and description for Google — 153 checks |
-| `npm run test:security` | commerce switch, MFA, limits, upload tokens/deadline/rollback, media symlinks, constant-time access tokens, the admin-session scan, backup encryption, statistics limits, mail transport (file fallback, SMTP timeouts, address redaction), `seed --force`, order look-up by e-mail link and `package.json` — 285 checks |
+| `npm run test:security` | commerce switch, MFA, limits, upload tokens/deadline/rollback, media symlinks, constant-time access tokens, the admin-session scan, backup encryption, statistics limits, mail transport (file fallback, SMTP timeouts, address redaction), public form anti-spam guard (SHA-256 PoW, signed single-use tokens, fill-time, honeypots and outreach heuristics), `seed --force`, order look-up by e-mail link and `package.json` — 343 checks |
 | `npm run test:feed` | Skroutz feed regression test: what is listed, valid XML, barcodes, cache and rate limit (same throwaway snapshot) — 104 checks |
-| `npm run test:flows` | real browser flow on a throwaway DB: login + TOTP, confirmed database download, CSV import, photo/SDS save, statistics page, resending a payment mail, the favourites error and retry, the dashboard's data-update line (builds first) — 112 checks |
+| `npm run test:flows` | real browser flow on a throwaway DB: login + TOTP, confirmed database download, CSV import, photo/SDS save, statistics page, resending a payment mail, the favourites error and retry, the dashboard's data-update line, and public contact/signup anti-spam (builds first) — 128 checks |
 | `npm run test:card` | whole card journey in a browser against a fake Viva server, the checkout's field errors and its draft after Back, the order page's confirmation-mail notice, plus registration, activation and sign-out of a customer account (builds first) — 97 checks |
 | `npm run lint` / `typecheck` | ESLint / TypeScript |
 
@@ -77,7 +78,24 @@ first as a catalogue, later with ordering — is in [`TEST-RUN.md`](TEST-RUN.md)
    not the courier's actual contract. Set the real ones.
 8. **Legal pages** (terms, privacy, cookies, returns, shipping) are good-faith templates around Greek/EU consumer law.
    They are not legal advice — have a lawyer review them.
-9. **E-mail**: set `RESEND_API_KEY` (Resend's HTTPS API — needed on hosts that block outgoing SMTP, such as Railway below its Pro plan) or the `SMTP_*` variables. Without either, e-mails are written to `data/outbox/*.html` instead of sent.
+9. **E-mail**: set `RESEND_API_KEY` (Resend's HTTPS API — needed on hosts that block outgoing SMTP, such as Railway below its Pro plan) or the `SMTP_*` variables. Without either, e-mails are written to `data/outbox/*.html` instead of sent. **On a public `SITE_URL` with commerce on, the server refuses to boot without a mail service, and with Resend but no `MAIL_FROM`**: order mail and the withdrawal receipt (below) are owed at once. With commerce off it only warns at boot, since buyers of earlier orders can still withdraw.
+9b. **Withdrawal function** (Art. 3za Law 2251/1994, added by Law 5317/2026 Art. 69; Art. 11a Directive 2011/83/EU as
+    amended by Directive 2023/2673). Buyers withdraw online at `/withdraw` (also from the order page) in two steps:
+    a statement (name, e-mail, which purchase), then a summary with one «Επιβεβαίωση υπαναχώρησης» button. They get a
+    W-#### reference on screen and a receipt by e-mail with the date and time to the second. The page never depends on
+    `COMMERCE_ENABLED`, the ordering box or a login, and its footer link stays from the first real order on. A
+    declaration is never refused: an unknown number, another e-mail or a late one is stored and shown to the owner.
+    A matched order that has not been received yet is put **on hold**: no new card payment, no automatic cancellation, no move
+    towards shipping or pickup without an explicit «Προχώρησε παρά τη δήλωση», and a payment that lands meanwhile is recorded
+    and flagged, not confirmed. The owner handles declarations in *Υπαναχωρήσεις* (refund in the payment provider first, then
+    mark the outcome). The receipt date of an order («Παραλαβή από τον πελάτη», filled with today at «Ολοκληρώθηκε») starts
+    the 14 days. **For the lawyer:** the button wordings are in `src/lib/withdrawal-labels.ts` and were not checked
+    against the published Greek text; confirm them before ordering opens. The pre-launch curtain (`SITE_PASSWORD`) also
+    hides `/withdraw`: remove it before opening ordering (a boot warning and a dashboard line say so). Refund amounts and
+    stock disposition are recorded by hand for now. Limits on the form: 10 declarations per connection (IPv6 per /64) per
+    10 minutes, 5 receipts per typed address per day, 120 declarations per hour for the whole site; a refused one is told it
+    was NOT recorded and given the e-mail and phone. The 14-day end shown to the owner moves past weekends and Greek public
+    holidays (Regulation 1182/71); receipt times carry their UTC offset.
 10. **Card payments**: see below. Until a provider is configured the "card" option is simply not offered.
 10b. **Online ordering is closed** (*Ρυθμίσεις → Λειτουργία καταστήματος → «Το κατάστημα δέχεται online παραγγελίες»*,
     off by default). Visitors can browse, see prices and fill a cart, but the cart and `/checkout` show "οι online
@@ -108,7 +126,7 @@ in "Before going live" above and in [`VIVA.md`](VIVA.md) section 10.
 1. **Enable 2FA** on the owner's admin account: *Ρυθμίσεις → «Επαλήθευση δύο βημάτων (2FA)» → «Ενεργοποίηση»* (it asks
    for the current password), scan the QR code, type the code. Without 2FA the identity confirmation in step 2 cannot be
    given, and without that, switching demo mode off, changing the shop e-mail, changing the IBAN (step 3) and opening
-   ordering (step 8) are refused.
+   ordering (step 7) are refused.
 2. **Confirm identity:** *Ρυθμίσεις → «Επιβεβαίωση ταυτότητας»* (password + the 2FA code). It lasts 5 minutes, for that
    session only.
 3. **Set the IBAN** in *Τρόποι πληρωμής* and save while the confirmation is valid. It is needed if bank transfer is
@@ -125,13 +143,11 @@ in "Before going live" above and in [`VIVA.md`](VIVA.md) section 10.
    `COMMERCE_ENABLED=false`; (5) **then** register the webhook and press «Verify» (it is answered with 503 while commerce
    is off, so registering it earlier fails). If card payments are not offered at launch, still remove
    `COMMERCE_ENABLED=false`: while it is set the site takes no orders, whatever the settings say.
-7. **Check the Stripe return route.** With `COMMERCE_ENABLED=false` removed (step 6), request
-   `/api/payments/stripe/return?session_id=cs_test_invalid` on the live site. It must redirect to `/order-status`
-   (a bad session must not reach an order page or answer 500). While commerce is off it answers 503, which is
-   correct for catalogue mode.
-8. **Open ordering:** confirm identity again if more than 5 minutes have passed since step 2, then *Ρυθμίσεις →
+7. **Open ordering:** confirm identity again if more than 5 minutes have passed since step 2, then *Ρυθμίσεις →
    «Λειτουργία καταστήματος» → «Το κατάστημα δέχεται online παραγγελίες»*, and save.
-9. **Place one real small order and refund it** (VIVA.md section 10, step 7). Refund it in Viva's dashboard (the app has
+7b. **Check the withdrawal function:** `SITE_PASSWORD` is not set; open `/withdraw` in a private window, submit a
+   declaration for the test order of step 8 and check the receipt arrives. Then mark it handled in *Υπαναχωρήσεις*.
+8. **Place one real small order and refund it** (VIVA.md section 10, step 7). Refund it in Viva's dashboard (the app has
    no refund button) and mark the order «Επιστροφή χρημάτων». Check that the customer's confirmation e-mail and the
    shop's notice arrive.
 
@@ -151,9 +167,11 @@ What the deployment-level protections do and where they live — read together w
 - **Startup checks:** a production boot fails loudly (`src/instrumentation.ts` → `src/lib/startup-check.ts`) when
   `AUTH_SECRET` is missing/short, `SITE_URL` is absent or not https, or `COMMERCE_ENABLED` holds a nonsense value.
   A restart loop with a clear log message beats a silently misconfigured site. Deliberately skipped during `next build`.
-  One non-fatal warning is logged (`[startup] WARNING:`) when mail goes through Resend (`RESEND_API_KEY`), `MAIL_FROM` is
-  empty and commerce is on: the sender would be Resend's test address, which reaches only the Resend account's own mailbox.
-  The admin dashboard checklist shows the same thing.
+  With commerce on, a public `SITE_URL` (not localhost or a LAN address) also fails the boot when no mail service is
+  configured, or when mail goes through Resend (`RESEND_API_KEY`) with `MAIL_FROM` empty: the sender would be Resend's test
+  address, which reaches only the Resend account's own mailbox. Softer cases only log a `[startup] WARNING:` line (the same
+  `MAIL_FROM` gap on a local host, no mail service while commerce is off, `SITE_PASSWORD` set while commerce is on, Viva
+  without `VIVA_MERCHANT_ID` / `VIVA_API_KEY`). The admin dashboard checklist shows the mail state too.
 - **Login throttling:** both logins use two limits that only count the visitor's own address — per address+e-mail (8 tries
   per 15 minutes for customers, 6 for admins) and an address-wide pool (20 per 15 minutes, against spraying) — so a stranger
   cannot spend somebody else's tries. On top sits one account-wide ceiling that counts **failed passwords only**, from any
@@ -179,7 +197,8 @@ What the deployment-level protections do and where they live — read together w
 - **Admin two-step verification (TOTP):** Admin → Ρυθμίσεις → «Επαλήθευση δύο βημάτων» enrolls an authenticator app
   (QR code). Once confirmed, every admin login also requires the 6-digit code; each code is **single-use** (its time step
   is burned in the database, so replay inside the 30 s window fails), and separate limits guard guessing the code (5 wrong codes per address and 10 per account, per 15 minutes; the account cap is only reachable with the right password). Turning
-  it off or replacing it requires a current code, and both changes revoke all sessions. Lost phone:
+  it off requires a current code and revokes all sessions; to move to another app, turn it off and enrol again (an active
+  factor is never replaced in place). Lost phone:
   `npm run admin:reset-mfa -- <email>` on the server (also signs every session out), or — for the *other* administrator —
   the «Επαναφορά 2FA» button under «Διαχειριστές». No recovery-code list by design.
 - **Re-authentication for sensitive admin changes:** adding/removing administrators, resetting a colleague's 2FA and
@@ -339,8 +358,8 @@ the patch id is new, so add a new `2026-…` patch entry rather than editing the
 
 ## Card payments
 
-Two adapters are included; a provider switches on as soon as its keys are present (Viva wins if both are set).
-**Neither has been exercised against a real merchant account yet — run a full sandbox payment before going live.**
+Card payments go through Viva; they switch on as soon as the Viva keys are present.
+**It has not been exercised against a real merchant account yet — run a full sandbox payment before going live.**
 
 **Viva (viva.com) Smart Checkout** — the usual choice for Greek shops.
 Set `VIVA_ENV=demo|live`, `VIVA_CLIENT_ID`, `VIVA_CLIENT_SECRET`, `VIVA_SOURCE_CODE` (+ `VIVA_MERCHANT_ID`, `VIVA_API_KEY`
@@ -362,10 +381,7 @@ ignores when `VIVA_ENV=live` and that the startup check refuses to boot with. Un
 the owner's attention show on the admin dashboard («Πληρωμές που θέλουν έλεγχο»). `VIVA-OWNER.md` is the Greek message for
 the shop owner about opening the Viva account.
 
-**Stripe Checkout** — set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`; webhook endpoint
-`{SITE_URL}/api/payments/stripe/webhook`, events `checkout.session.completed`, `checkout.session.async_payment_succeeded` and `checkout.session.async_payment_failed` (the last two matter only for delayed methods such as SEPA: without them an order whose bank payment fails stays «σε επεξεργασία» until the owner cancels it).
-
-Both flows re-verify the payment server-side with the provider's API (the browser redirect is never trusted), check the
+The return and the webhook both re-verify the payment server-side with Viva's API (the browser redirect is never trusted), check the
 paid amount against the order total, and are idempotent, so a return + webhook for the same payment settles it once.
 
 ## How it is put together
@@ -529,7 +545,8 @@ The app needs Node ≥ 20.12 and **one persistent directory** (`DATA_DIR`) for t
   (`storeUploads` in `src/app/admin/actions.ts` and the `/media` route are the two places to change).
 
 Set `SITE_URL` to the public origin, generate a fresh `AUTH_SECRET` (`openssl rand -base64 48`), and back up
-`DATA_DIR` nightly. The in-memory rate limiter assumes a single Node process.
+`DATA_DIR` nightly. The rate-limit counters live in SQLite (`rate_limits`), so they survive restarts and are shared by
+every process that uses the same database file.
 
 ### Hosted preview (Railway)
 
@@ -539,7 +556,9 @@ check, the restart policy) are described in `.railway/railway.ts`.
 
 - URL: <https://web-production-c64ee.up.railway.app> — admin at `/admin`. The admin e-mail and password of the hosted
   shop are in the git-ignored `.env.railway.local`; on Railway they are the `ADMIN_EMAIL` / `ADMIN_PASSWORD` variables.
-  The password variable is only read when the admin user is first created: change it afterwards from *Admin → Ρυθμίσεις*.
+  The two variables are read only while the admin table is empty (the very first boot), and the password must have at
+  least 10 characters. After that, admins are managed in *Admin → Ρυθμίσεις*: a deleted admin does not come back at the next
+  deploy.
 - Ship a new version: first `railway status` must show project `oilcenter`, environment `production` and service `web`
   (link the directory with `railway link -p d90ae816-6d1b-400e-bb80-ff40a82f74b6 -e production -s web` if it does not);
   then `railway up --project d90ae816-6d1b-400e-bb80-ff40a82f74b6 --environment production --service web --ci` (uploads

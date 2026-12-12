@@ -725,6 +725,12 @@ async function main() {
         const closed = await read(route);
         check(`${route} is still closed to visitors`, closed.status === 307 && (closed.location === '/' || closed.location === `${base}/`), { status: closed.status, location: closed.location });
       }
+      // The notice depends on whether a real order exists (legal-shell.tsx): «not open yet» before the first one, «temporarily
+      // closed» after it. The sections above left real orders (OC-FLOWS-…) in this throwaway database, so both states are
+      // read: first with those orders marked as tests, then as they are.
+      const { orders } = await import('../src/lib/db/schema');
+      const realIds = (await db.select({ id: orders.id }).from(orders).where(eq(orders.isTest, false))).map((o) => o.id);
+      for (const id of realIds) await db.update(orders).set({ isTest: true }).where(eq(orders.id, id));
       const notOpen = 'Οι online παραγγελίες δεν έχουν ανοίξει ακόμη.';
       const delivery = await read('/shipping-payments');
       check('/shipping-payments is public and starts with the notice that online orders are not open yet', delivery.status === 200 && delivery.text.includes(notOpen) && delivery.text.indexOf(notOpen) < delivery.text.indexOf('Αποστολή με courier'), delivery.status);
@@ -733,6 +739,35 @@ async function main() {
       check('…and the logo file is served as an SVG image', logo.status === 200 && (logo.headers.get('content-type') ?? '').includes('image/svg+xml'), [logo.status, logo.headers.get('content-type')]);
       const returnsPage = await read('/returns');
       check('/returns is public and starts with the same notice', returnsPage.status === 200 && returnsPage.text.includes(notOpen) && returnsPage.text.indexOf(notOpen) < returnsPage.text.indexOf('Δικαίωμα υπαναχώρησης 14 ημερών'), returnsPage.status);
+      const noRealHome = await read('/');
+      check('…and before any real order the footer has no withdrawal link (nothing to withdraw from)', !noRealHome.text.includes('href="/withdraw"'));
+
+      // the withdrawal function stays open whatever COMMERCE_ENABLED says (lib/withdrawals.ts)
+      const withdrawPage = await read('/withdraw');
+      check('/withdraw is open to visitors on a website-only deployment (no redirect)', withdrawPage.status === 200 && withdrawPage.text.includes('Υπαναχώρηση από τη σύμβαση'), withdrawPage.status);
+      check('/returns leads to it with the «Υπαναχώρηση από τη σύμβαση εδώ» button', returnsPage.text.includes('href="/withdraw"') && returnsPage.text.includes('Υπαναχώρηση από τη σύμβαση εδώ'));
+      {
+        const withdrawer = await browser.newContext();
+        const page = await withdrawer.newPage();
+        await page.goto(`${base}/withdraw`);
+        await page.locator('#w-name').fill('Δοκιμή Υπαναχώρησης');
+        await page.locator('#w-email').fill('e2e-withdraw@example.invalid');
+        await page.locator('#w-desc').fill('1 × λάδι, αγορά της προηγούμενης εβδομάδας');
+        await page.getByRole('button', { name: 'Συνέχεια' }).click();
+        const confirmButton = page.getByRole('button', { name: 'Επιβεβαίωση υπαναχώρησης' });
+        check('step 1 → a read-only summary with one confirm button', await confirmButton.waitFor({ timeout: 20_000 }).then(() => true, () => false));
+        check('…showing what was typed', (await page.textContent('body'))?.includes('e2e-withdraw@example.invalid') === true);
+        await confirmButton.click();
+        const done = page.locator('#withdrawal-done');
+        const confirmed = await done.waitFor({ timeout: 20_000 }).then(() => true, () => false);
+        const doneText = confirmed ? await done.innerText() : '';
+        check('step 2 → «Λάβαμε τη δήλωση», a W- reference and the time to the second', confirmed && /W-\d{4,}/.test(doneText) && /\d{2}:\d{2}:\d{2}/.test(doneText), doneText);
+        const { withdrawals: withdrawalTable } = await import('../src/lib/db/schema');
+        const stored = await db.select().from(withdrawalTable).where(eq(withdrawalTable.email, 'e2e-withdraw@example.invalid'));
+        check('…stored once, unmatched, from the public form', stored.length === 1 && stored[0].orderId === null && stored[0].source === 'public_form', stored.length);
+        await db.delete(withdrawalTable).where(eq(withdrawalTable.email, 'e2e-withdraw@example.invalid'));
+        await withdrawer.close();
+      }
 
       const home = await read('/');
       check('the home page does not say «Παραγγείλετε online»', home.status === 200 && !home.text.includes('Παραγγείλετε online'));
@@ -750,7 +785,19 @@ async function main() {
       const cookies = await read('/cookies');
       check('the cookie policy lists no cart and no customer cookie', cookies.status === 200 && !cookies.text.includes('oilcenter-cart') && !cookies.text.includes('oc_customer'));
 
+      for (const id of realIds) await db.update(orders).set({ isTest: false }).where(eq(orders.id, id));
+      const closedNow = 'Οι online παραγγελίες είναι προσωρινά κλειστές.';
+      const returnsAfter = await read('/returns');
+      check('once a real order exists, /returns says ordering is temporarily closed and the terms bind past purchases', realIds.length > 0 && returnsAfter.text.includes(closedNow) && !returnsAfter.text.includes(notOpen), realIds.length);
+      const realHome = await read('/');
+      check('…and the footer links to the withdrawal page, whatever COMMERCE_ENABLED says', realHome.text.includes('href="/withdraw"'));
+      const termsAfter = await read('/terms');
+      check('…the terms keep the ordering clauses for those purchases, with the link to /withdraw', termsAfter.text.includes(closedNow) && termsAfter.text.includes('Πληρωμή, αποστολή, επιστροφές') && termsAfter.text.includes('href="/withdraw"'));
+      const privacyAfter = await read('/privacy');
+      check('…and the privacy policy describes the order data it still holds', privacyAfter.text.includes('Εκτέλεση και παράδοση της παραγγελίας'));
+
       // the launch sign-up form is shown on the home page while ordering is closed; it must also be accepted
+      const { contactMessages, launchSignups: launchSignupsTable } = await import('../src/lib/db/schema');
       const visitor = await browser.newContext();
       const visitorPage = await visitor.newPage();
       await visitorPage.goto(`${base}/`);
@@ -759,9 +806,38 @@ async function main() {
       if ((await signup.count()) === 1) {
         await signup.locator('input[name="email"]').fill('e2e-ordering-box@example.invalid');
         await signup.locator('input[name="consent"]').check();
+        // Wait past the anti-spam minimum fill time (1.5 s) before submitting like a real visitor.
+        await delay(1_600);
         await signup.locator('button', { hasText: 'Ειδοποιήστε με' }).click();
-        check('…and accepts an address', await visitorPage.getByText('Ευχαριστούμε!').first().waitFor({ timeout: 20_000 }).then(() => true, () => false));
+        const signupShown = await visitorPage.getByText('Ευχαριστούμε!').first().waitFor({ timeout: 20_000 }).then(() => true, () => false);
+        const savedSignup = await db.select().from(launchSignupsTable).where(eq(launchSignupsTable.email, 'e2e-ordering-box@example.invalid'));
+        check('…and accepts and stores an address', signupShown && savedSignup.length === 1, { signupShown, rows: savedSignup.length });
+        await db.delete(launchSignupsTable).where(eq(launchSignupsTable.email, 'e2e-ordering-box@example.invalid'));
       }
+
+      // Contact form anti-spam end-to-end in a real browser: genuine Greek enquiry is stored; cold-outreach spam is silently dropped.
+      await visitorPage.goto(`${base}/contact`);
+      await visitorPage.locator('#c-name').fill('Δοκιμή Πελάτη');
+      await visitorPage.locator('#c-email').fill('e2e-contact@example.invalid');
+      await visitorPage.locator('#c-subject').fill('Λάδι 5W-30');
+      await visitorPage.locator('#c-message').fill('Καλησπέρα, θα ήθελα να ρωτήσω αν έχετε διαθέσιμο Castrol Edge 5W-30 σε 4 λίτρα.');
+      await delay(2_600);
+      await visitorPage.getByRole('button', { name: 'Αποστολή μηνύματος' }).click();
+      const contactDone = await visitorPage.getByText('Ευχαριστούμε! Λάβαμε το μήνυμά σας').waitFor({ timeout: 20_000 }).then(() => true, () => false);
+      const savedContact = await db.select().from(contactMessages).where(eq(contactMessages.email, 'e2e-contact@example.invalid'));
+      check('a genuine /contact submission solves PoW invisibly and is stored', contactDone && savedContact.length === 1, { contactDone, rows: savedContact.length });
+      await db.delete(contactMessages).where(eq(contactMessages.email, 'e2e-contact@example.invalid'));
+
+      await visitorPage.goto(`${base}/contact`);
+      await visitorPage.locator('#c-name').fill('Shela');
+      await visitorPage.locator('#c-email').fill('hello@boostleadgen.com');
+      await visitorPage.locator('#c-subject').fill('A note about your website form');
+      await visitorPage.locator('#c-message').fill('You are reading this because I just filled in your contact form. Visit https://ultraleadgeneration.com — Unsubscribe here: https://ultraleadgeneration.com/unsubscribe.aspx?d=oilcenter.gr');
+      await delay(2_600);
+      await visitorPage.getByRole('button', { name: 'Αποστολή μηνύματος' }).click();
+      const spamPretend = await visitorPage.getByText('Ευχαριστούμε! Λάβαμε το μήνυμά σας').waitFor({ timeout: 20_000 }).then(() => true, () => false);
+      const savedSpam = await db.select().from(contactMessages).where(eq(contactMessages.email, 'hello@boostleadgen.com'));
+      check('…while a cold-outreach spam submission pretends success and stores nothing', spamPretend && savedSpam.length === 0, { spamPretend, rows: savedSpam.length });
       await visitor.close();
     } finally {
       await saveSettingsGroup('storefront', storefrontBefore);

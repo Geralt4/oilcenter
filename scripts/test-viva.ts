@@ -8,6 +8,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { cloneDatabase, removeClone } from './test-db';
 
 // Fake credentials, set BEFORE anything imports the payment modules (viva.ts reads VIVA_ENV at import time).
@@ -21,7 +22,6 @@ delete process.env.COMMERCE_ENABLED;
 // keep the mail path offline: no Resend / SMTP, and the outbox goes into the temp dir
 delete process.env.RESEND_API_KEY;
 delete process.env.SMTP_HOST;
-delete process.env.STRIPE_SECRET_KEY;
 
 let dir = '';
 let failures = 0;
@@ -54,7 +54,7 @@ async function freshViva(tag: string): Promise<typeof import('../src/lib/payment
 
 // ---- network mock -------------------------------------------------------------------------------------------------
 
-type Call = { url: string; method: string; headers: Record<string, string>; body: string | null };
+type Call = { url: string; method: string; headers: Record<string, string>; body: string | null; signal: AbortSignal | null };
 type Kind = 'token' | 'order' | 'transaction' | 'webhook-key';
 
 const ROUTES: [RegExp, Kind][] = [
@@ -68,6 +68,8 @@ const ROUTES: [RegExp, Kind][] = [
 ];
 const calls: Call[] = [];
 const unexpected: string[] = [];
+const missingSignal: string[] = [];
+const seenKinds = new Set<Kind>();
 // canned replies; the order reply is RAW TEXT on purpose (the code must not JSON.parse the 16-digit code)
 const canned = {
   tokenStatus: 200,
@@ -77,6 +79,8 @@ const canned = {
   orderBody: '{"orderCode":9515982136481235}',
   txStatus: 200,
   txBody: '{}',
+  /** when true, transaction fetches never resolve unless their AbortSignal fires */
+  hangTransaction: false,
   keyStatus: 200,
   keyBody: '{"Key":"verify-key-123"}',
 };
@@ -89,15 +93,28 @@ function installFetchMock() {
     const method = (init?.method ?? 'GET').toUpperCase();
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = typeof init?.body === 'string' ? init.body : null;
-    calls.push({ url, method, headers, body });
+    const signal = init?.signal ?? null;
+    calls.push({ url, method, headers, body, signal });
     const kind = kindOf(url);
     if (!kind) {
       unexpected.push(`${method} ${url}`);
       throw new Error(`test: unexpected network call ${method} ${url}`);
     }
+    seenKinds.add(kind);
+    if (!(signal instanceof AbortSignal)) missingSignal.push(`${method} ${url}`);
     if (kind === 'token') return new Response(canned.tokenStatus === 200 ? '{"access_token":"tok-test","expires_in":3600}' : 'denied', { status: canned.tokenStatus });
     if (kind === 'order') return new Response(canned.orderBody, { status: canned.orderQueue.shift() ?? canned.orderStatus });
-    if (kind === 'transaction') return new Response(canned.txBody, { status: canned.txStatus });
+    if (kind === 'transaction') {
+      if (canned.hangTransaction) {
+        return new Promise<Response>((_, reject) => {
+          if (!signal) return;
+          const onAbort = () => reject(signal.reason ?? new Error('aborted'));
+          if (signal.aborted) onAbort();
+          else signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return new Response(canned.txBody, { status: canned.txStatus });
+    }
     return new Response(canned.keyStatus === 200 ? canned.keyBody : 'nope', { status: canned.keyStatus });
   }) as typeof fetch;
 }
@@ -609,7 +626,7 @@ async function main() {
   check('the environment is restored', process.env.VIVA_ENV === 'demo' && process.env.VIVA_TEST_BASE_URL === savedEnvO.base);
 
   console.log('P. Production check refuses the test switch on live');
-  const { checkProductionConfig } = await import('../src/lib/startup-check');
+  const { checkProductionConfig, checkProductionWarnings } = await import('../src/lib/startup-check');
   const savedEnvP = { env: process.env.VIVA_ENV, base: process.env.VIVA_TEST_BASE_URL };
   const testSwitchProblems = (problems: string[]) => problems.filter((p) => p.includes('VIVA_TEST_BASE_URL'));
   process.env.VIVA_TEST_BASE_URL = TB;
@@ -810,7 +827,8 @@ async function main() {
   canned.orderQueue.length = 0;
 
   console.log('G. Startup check: Viva environment');
-  const savedG = { env: process.env.VIVA_ENV, base: process.env.VIVA_TEST_BASE_URL, id: process.env.VIVA_CLIENT_ID };
+  const savedG = { env: process.env.VIVA_ENV, base: process.env.VIVA_TEST_BASE_URL, id: process.env.VIVA_CLIENT_ID, site: process.env.SITE_URL };
+  delete process.env.SITE_URL;
   const problemsWith = (name: string) => checkProductionConfig().filter((p) => p.includes(name));
   process.env.VIVA_TEST_BASE_URL = TB;
   for (const env of [undefined, 'Live', 'live']) {
@@ -833,6 +851,8 @@ async function main() {
   else process.env.VIVA_TEST_BASE_URL = savedG.base;
   if (savedG.id === undefined) delete process.env.VIVA_CLIENT_ID;
   else process.env.VIVA_CLIENT_ID = savedG.id;
+  if (savedG.site === undefined) delete process.env.SITE_URL;
+  else process.env.SITE_URL = savedG.site;
 
   console.log('H. Order marked paid by hand, then the gateway payment arrives');
   fromIp('198.51.100.93');
@@ -919,6 +939,132 @@ async function main() {
   check('I3: a malformed t redirects to the shop home', locGarbage === `${siteUrl()}/`, locGarbage);
   check('I3: ... and makes no Viva call', calls.length === callsBeforeI3, calls.map((c) => c.url));
 
+  console.log('I4. Pending payment (status A) marks the attempt processing on return and webhook');
+  {
+    const { hasProcessingPayment } = await import('../src/lib/payments/attempts');
+    const { releaseAbandonedCardOrders } = await import('../src/lib/orders');
+    const { retryCardPayment } = await import('../src/app/(store)/checkout/actions');
+    const pendingEvents = async (id: number) => (await eventsOf(id)).filter((e) => e.message.includes('σε επεξεργασία'));
+
+    // Return route with statusId 'A' and matching orderCode
+    fromIp('198.51.100.110');
+    const RP1 = '9515982136489101';
+    const TX_P1 = '3fa85f64-5717-4562-b3fc-2c963f66a101';
+    const oP1 = await addOrder('OC-TEST-VIVA-P1', RP1, 1999);
+    await newAttempt(oP1.id, RP1);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP1, merchantTrns: 'OC-TEST-VIVA-P1' });
+    const locP1 = (await ret(`t=${TX_P1}&s=${RP1}`)).headers.get('location') ?? '';
+    const evP1 = await pendingEvents(oP1.id);
+    check("I4: return with status 'A' + matching orderCode redirects to ?payment=pending", locP1 === `${siteUrl()}/order-status?payment=pending`, locP1);
+    check("I4: ... marks the attempt 'processing' with the transaction id", (await attemptOf(RP1))?.status === 'processing' && (await attemptOf(RP1))?.transactionId === TX_P1, await attemptOf(RP1));
+    check('I4: ... and adds one order event naming Viva and the transaction', evP1.length === 1 && evP1[0].message === `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${TX_P1}).`, evP1);
+    const locP1Again = (await ret(`t=${TX_P1}&s=${RP1}`)).headers.get('location') ?? '';
+    check('I4: a second identical return still redirects to ?payment=pending and adds no second event', locP1Again === `${siteUrl()}/order-status?payment=pending` && (await pendingEvents(oP1.id)).length === 1, (await pendingEvents(oP1.id)).length);
+
+    // Return route with statusId 'A' and a DIFFERENT orderCode
+    fromIp('198.51.100.111');
+    const RP2 = '9515982136489102';
+    const RP2_OTHER = '9515982136489199';
+    const TX_P2 = '3fa85f64-5717-4562-b3fc-2c963f66a102';
+    const oP2 = await addOrder('OC-TEST-VIVA-P2', RP2, 1999);
+    await newAttempt(oP2.id, RP2);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP2_OTHER, merchantTrns: 'OC-TEST-VIVA-P2' });
+    const locP2 = (await ret(`t=${TX_P2}&s=${RP2}`)).headers.get('location') ?? '';
+    check("I4: return with 'A' + a different orderCode still redirects to ?payment=pending without changing the attempt or adding an event", locP2 === `${siteUrl()}/order-status?payment=pending` && (await attemptOf(RP2))?.status === 'created' && (await pendingEvents(oP2.id)).length === 0, { locP2, attempt: await attemptOf(RP2), events: await pendingEvents(oP2.id) });
+
+    // Webhook 1796 with read-back 'A'
+    fromIp('198.51.100.112');
+    const RP3 = '9515982136489103';
+    const TX_P3 = '3fa85f64-5717-4562-b3fc-2c963f66a103';
+    const oP3 = await addOrder('OC-TEST-VIVA-P3', RP3, 1999);
+    await newAttempt(oP3.id, RP3);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP3, merchantTrns: 'OC-TEST-VIVA-P3' });
+    const hookP3 = await hook(1796, TX_P3, RP3);
+    const evP3 = await pendingEvents(oP3.id);
+    check("I4: webhook 1796 with read-back 'A' answers 200 and marks the attempt 'processing' with one event", hookP3.status === 200 && (await attemptOf(RP3))?.status === 'processing' && evP3.length === 1 && evP3[0].message === `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${TX_P3}).`, { status: hookP3.status, attempt: await attemptOf(RP3), evP3 });
+    const hookP3Again = await hook(1796, TX_P3, RP3);
+    check('I4: repeating the pending webhook adds no duplicate event', hookP3Again.status === 200 && (await pendingEvents(oP3.id)).length === 1, (await pendingEvents(oP3.id)).length);
+
+    // While 'processing': hasProcessingPayment is true, retryCardPayment refuses, and the 2-hour sweep skips it.
+    check('I4: hasProcessingPayment is true for the processing order', await hasProcessingPayment(oP3.id));
+    const retryRefused = await retryCardPayment(oP3.number, oP3.accessToken);
+    check('I4: retryCardPayment refuses while a payment is processing', retryRefused.ok === false && retryRefused.message.includes('σε επεξεργασία'), retryRefused);
+    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    await db.update(orders).set({ createdAt: threeHoursAgo }).where(eq(orders.id, oP3.id));
+    await db.update(paymentAttempts).set({ createdAt: threeHoursAgo }).where(eq(paymentAttempts.orderId, oP3.id));
+    await releaseAbandonedCardOrders();
+    check('I4: the abandoned-order sweep does not cancel an order with a processing attempt', (await orderRow(oP3.id)).status === 'pending', (await orderRow(oP3.id)).status);
+
+    // A later 1796 with 'F' settles the processing order normally.
+    canned.txBody = txJson({ status: 'F', amount: 19.99, orderCode: RP3, merchantTrns: 'OC-TEST-VIVA-P3' });
+    const hookP3Paid = await hook(1796, TX_P3, RP3);
+    const rowP3Paid = await orderRow(oP3.id);
+    check("I4: a later 1796 with 'F' settles the processing order as paid", hookP3Paid.status === 200 && rowP3Paid.paymentStatus === 'paid' && rowP3Paid.status === 'confirmed' && (await attemptOf(RP3))?.status === 'paid', { status: hookP3Paid.status, rowP3Paid, attempt: await attemptOf(RP3) });
+
+    // A paid attempt is never moved back to 'processing' by a later 'A' (neither return nor webhook).
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP3, merchantTrns: 'OC-TEST-VIVA-P3' });
+    await ret(`t=${TX_P3}&s=${RP3}`);
+    await hook(1796, TX_P3, RP3);
+    check("I4: a paid attempt is not moved back to 'processing' by a later 'A'", (await attemptOf(RP3))?.status === 'paid' && (await pendingEvents(oP3.id)).length === 1, { attempt: await attemptOf(RP3), events: await pendingEvents(oP3.id) });
+
+    // Card declined (1798, tx X) → then IRIS pending ('A', tx Y) on the same order code → attempt moves to 'processing' and retry is refused.
+    fromIp('198.51.100.113');
+    const RP4 = '9515982136489104';
+    const TX_P4_CARD = '3fa85f64-5717-4562-b3fc-2c963f66a104';
+    const TX_P4_IRIS = '3fa85f64-5717-4562-b3fc-2c963f66a105';
+    const oP4 = await addOrder('OC-TEST-VIVA-P4', RP4, 1999);
+    await newAttempt(oP4.id, RP4);
+    canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP4, merchantTrns: 'OC-TEST-VIVA-P4' });
+    await hook(1798, TX_P4_CARD, RP4);
+    check("I4: (setup) 1798 for declined card marks the attempt 'failed'", (await attemptOf(RP4))?.status === 'failed', await attemptOf(RP4));
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP4, merchantTrns: 'OC-TEST-VIVA-P4' });
+    await ret(`t=${TX_P4_IRIS}&s=${RP4}`);
+    check("I4: a failed attempt IS moved to 'processing' by a later 'A' on return (with one event)", (await attemptOf(RP4))?.status === 'processing' && (await attemptOf(RP4))?.transactionId === TX_P4_IRIS && (await pendingEvents(oP4.id)).length === 1, { attempt: await attemptOf(RP4), events: await pendingEvents(oP4.id) });
+    const retryAfterDecline = await retryCardPayment(oP4.number, oP4.accessToken);
+    check('I4: retryCardPayment is refused once IRIS pending moves the failed attempt to processing', retryAfterDecline.ok === false && retryAfterDecline.message.includes('σε επεξεργασία'), retryAfterDecline);
+
+    // Same transition through the webhook: declined card (1798) → webhook 1796 with read-back 'A'.
+    fromIp('198.51.100.114');
+    const RP5 = '9515982136489105';
+    const TX_P5_CARD = '3fa85f64-5717-4562-b3fc-2c963f66a106';
+    const TX_P5_IRIS = '3fa85f64-5717-4562-b3fc-2c963f66a107';
+    const oP5 = await addOrder('OC-TEST-VIVA-P5', RP5, 1999);
+    await newAttempt(oP5.id, RP5);
+    canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP5, merchantTrns: 'OC-TEST-VIVA-P5' });
+    await hook(1798, TX_P5_CARD, RP5);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP5, merchantTrns: 'OC-TEST-VIVA-P5' });
+    await hook(1796, TX_P5_IRIS, RP5);
+    check("I4: webhook 1796 with read-back 'A' also moves a failed attempt to 'processing' (one event)", (await attemptOf(RP5))?.status === 'processing' && (await attemptOf(RP5))?.transactionId === TX_P5_IRIS && (await pendingEvents(oP5.id)).length === 1, { attempt: await attemptOf(RP5), events: await pendingEvents(oP5.id) });
+
+    // IRIS pending (tx Y) → late 1798 for older tx X is ignored; 1798 for tx Y clears 'processing' once and lets the 2-hour sweep cancel the order.
+    fromIp('198.51.100.115');
+    const RP6 = '9515982136489106';
+    const TX_P6_OLD = '3fa85f64-5717-4562-b3fc-2c963f66a108';
+    const TX_P6_IRIS = '3fa85f64-5717-4562-b3fc-2c963f66a109';
+    const oP6 = await addOrder('OC-TEST-VIVA-P6', RP6, 1999);
+    await newAttempt(oP6.id, RP6);
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP6, merchantTrns: 'OC-TEST-VIVA-P6' });
+    await hook(1796, TX_P6_IRIS, RP6);
+    canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP6, merchantTrns: 'OC-TEST-VIVA-P6' });
+    const hookOldFail = await hook(1798, TX_P6_OLD, RP6);
+    check("I4: a late 1798 for an older transaction does not undo a 'processing' IRIS payment", hookOldFail.status === 200 && (await attemptOf(RP6))?.status === 'processing' && (await attemptOf(RP6))?.transactionId === TX_P6_IRIS && (await failedEvents(oP6.id)) === 0, { attempt: await attemptOf(RP6), failed: await failedEvents(oP6.id) });
+
+    // A 1798 (forged, or ahead of Viva's own data) whose read-back still says pending must not release the IRIS payment.
+    canned.txBody = txJson({ status: 'A', amount: 19.99, orderCode: RP6, merchantTrns: 'OC-TEST-VIVA-P6' });
+    const hookStillPending = await hook(1798, TX_P6_IRIS, RP6);
+    check("I4: a 1798 whose read-back still says pending ('A') leaves the IRIS payment 'processing' and asks for a retry", hookStillPending.status === 500 && (await attemptOf(RP6))?.status === 'processing' && (await failedEvents(oP6.id)) === 0, { status: hookStillPending.status, attempt: await attemptOf(RP6), failed: await failedEvents(oP6.id) });
+    canned.txBody = txJson({ status: 'X', amount: 19.99, orderCode: RP6, merchantTrns: 'OC-TEST-VIVA-P6' });
+    const hookIrisFail = await hook(1798, TX_P6_IRIS, RP6);
+    check("I4: 1798 for the pending IRIS transaction moves the attempt to 'failed' with one failed event", hookIrisFail.status === 200 && (await attemptOf(RP6))?.status === 'failed' && (await failedEvents(oP6.id)) === 1, { attempt: await attemptOf(RP6), failed: await failedEvents(oP6.id) });
+    check('I4: hasProcessingPayment is false once the pending IRIS payment fails', (await hasProcessingPayment(oP6.id)) === false);
+    await hook(1798, TX_P6_IRIS, RP6);
+    check('I4: repeating 1798 for the failed IRIS transaction adds no second event', (await failedEvents(oP6.id)) === 1, await failedEvents(oP6.id));
+    await db.update(orders).set({ createdAt: threeHoursAgo }).where(eq(orders.id, oP6.id));
+    await db.update(paymentAttempts).set({ createdAt: threeHoursAgo }).where(eq(paymentAttempts.orderId, oP6.id));
+    await releaseAbandonedCardOrders();
+    check('I4: the abandoned-order sweep can now cancel the order once older than 2 hours', (await orderRow(oP6.id)).status === 'cancelled', (await orderRow(oP6.id)).status);
+  }
+
   console.log('J. Mails after a paid settlement');
   fromIp('198.51.100.97');
   process.env.ORDERS_NOTIFY_EMAIL = 'shop@example.com';
@@ -934,6 +1080,196 @@ async function main() {
   check('J: the customer gets exactly one confirmation', confirmationsJ === 1, confirmationsJ);
   check("J: the owner gets exactly one 'Πληρώθηκε με κάρτα:' mail", paidMailsJ === 1, paidMailsJ);
   delete process.env.ORDERS_NOTIFY_EMAIL;
+
+  console.log('K. Viva fetch timeouts and webhook body size limit');
+  {
+    check('K: default Viva timeout is 15 s', viva.VIVA_TIMEOUT_MS === 15_000 && viva.vivaLimits.timeoutMs === 15_000, { default: viva.VIVA_TIMEOUT_MS, current: viva.vivaLimits.timeoutMs });
+    // Confirm a 401 retry creates a brand-new AbortSignal inside call() rather than sharing one across attempts.
+    const beforeRetry = calls.length;
+    canned.orderQueue = [401, 200];
+    await viva.vivaCreateOrder({ amountCents: 1000, orderNumber: 'OC-TEST-VIVA-SIG', email: 'b@example.com', fullName: 'A B', phone: '6900000000' });
+    const retryOrders = calls.slice(beforeRetry).filter((c) => kindOf(c.url) === 'order');
+    check('K: a 401 retry creates a fresh AbortSignal for the second attempt', retryOrders.length === 2 && retryOrders[0].signal instanceof AbortSignal && retryOrders[1].signal instanceof AbortSignal && retryOrders[0].signal !== retryOrders[1].signal, retryOrders.length);
+
+    // Every fetch made by viva.ts across the entire run (including webhook-key) carried an AbortSignal.
+    viva.clearVivaWebhookKeyCache();
+    await viva.vivaWebhookVerificationKey();
+    check('K: every fetch made by viva.ts carries an AbortSignal (token, order, transaction, webhook-key)', missingSignal.length === 0 && (['token', 'order', 'transaction', 'webhook-key'] as const).every((k) => seenKinds.has(k)), { missingSignal, kinds: [...seenKinds] });
+
+    // A hanging transaction fetch that respects the signal rejects quickly when timeoutMs is shortened.
+    const savedTimeout = viva.vivaLimits.timeoutMs;
+    // AbortSignal.timeout timers are unref'd in Node, so keep the loop alive briefly while the mocked fetch hangs.
+    const keepAlive = setInterval(() => undefined, 20);
+    viva.vivaLimits.timeoutMs = 40;
+    canned.hangTransaction = true;
+    try {
+      const started = Date.now();
+      const err = await viva.vivaRetrieveTransaction(TX_ID).then(() => null, (e: Error) => e);
+      const elapsed = Date.now() - started;
+      check('K: a hanging transaction fetch makes vivaRetrieveTransaction reject on timeout', err !== null && err.name === 'TimeoutError' && elapsed < 2_000, { name: err?.name, message: err?.message, elapsed });
+
+      fromIp('198.51.100.120');
+      const locTimeout = (await ret(`t=${TX_ID}&s=${CODE_BEYOND_SAFE}`)).headers.get('location') ?? '';
+      check('K: a Viva timeout on the return route redirects to ?payment=pending', locTimeout === `${siteUrl()}/order-status?payment=pending`, locTimeout);
+
+      const hookTimeout = await hook(1796, TX_ID, CODE_BEYOND_SAFE);
+      check('K: a Viva timeout on the webhook answers 500 so Viva retries', hookTimeout.status === 500, hookTimeout.status);
+    } finally {
+      clearInterval(keepAlive);
+      canned.hangTransaction = false;
+      viva.vivaLimits.timeoutMs = savedTimeout;
+    }
+
+    // Webhook body over 64 KB: refused with 413 and zero Viva calls (both streamed and with Content-Length).
+    fromIp('198.51.100.121');
+    const callsBeforeBig = calls.length;
+    const bigPayload = JSON.stringify({ EventTypeId: 1796, EventData: { TransactionId: TX_ID, OrderCode: CODE_BEYOND_SAFE, pad: 'x'.repeat(65 * 1024) } });
+    const streamedBig = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(bigPayload));
+        controller.close();
+      },
+    });
+    const resBigStream = await webhook.POST(new Request('https://shop.example/api/payments/viva/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: streamedBig, duplex: 'half' } as RequestInit));
+    const bodyBigStream = (await resBigStream.json()) as { error?: string };
+    check('K: webhook with a streamed body over 64 KB answers 413 too_large', resBigStream.status === 413 && bodyBigStream.error === 'too_large', { status: resBigStream.status, body: bodyBigStream });
+
+    const resBigLen = await webhook.POST(new Request('https://shop.example/api/payments/viva/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': String(70 * 1024) }, body: '{}' }));
+    const bodyBigLen = (await resBigLen.json()) as { error?: string };
+    check('K: webhook declaring Content-Length over 64 KB also answers 413 too_large', resBigLen.status === 413 && bodyBigLen.error === 'too_large', { status: resBigLen.status, body: bodyBigLen });
+    check('K: oversized webhook bodies make no Viva call', calls.length === callsBeforeBig, calls.slice(callsBeforeBig).map((c) => c.url));
+  }
+
+  console.log('L. Live-readiness guards');
+  {
+    const checkoutEnv = { VIVA_CLIENT_ID: 'test-client', VIVA_CLIENT_SECRET: 'test-secret', VIVA_SOURCE_CODE: '1234' };
+    const merchantEnv = { VIVA_MERCHANT_ID: 'test-merchant', VIVA_API_KEY: 'test-key' };
+    const envNames = [...Object.keys(checkoutEnv), ...Object.keys(merchantEnv), 'VIVA_ENV', 'SITE_URL', 'COMMERCE_ENABLED'];
+    const savedL = envNames.map((name) => [name, process.env[name]] as const);
+    const orderParams = { amountCents: 150, orderNumber: 'OC-TEST-L6', email: 'b@example.com', fullName: 'A B', phone: '+30 691 234-5678' };
+    try {
+      process.env.VIVA_ENV = 'demo';
+      process.env.VIVA_CLIENT_ID = ' test-client\n';
+      process.env.VIVA_CLIENT_SECRET = 'test-secret ';
+      process.env.VIVA_SOURCE_CODE = ' 1234\n';
+      const fresh = await freshViva('trim');
+      calls.length = 0;
+      await fresh.vivaCreateOrder(orderParams);
+      check('L: credentials with stray whitespace are trimmed in the token request', callsOf('token')[0]?.headers.authorization === basic('test-client', 'test-secret'));
+      check("L: the order carries the trimmed sourceCode '1234'", JSON.parse(callsOf('order')[0].body ?? '{}').sourceCode === '1234');
+
+      process.env.VIVA_SOURCE_CODE = '1234 ';
+      check('L: source comparison trims the configured source', viva.vivaTransactionIsOurs({ sourceCode: '1234' }));
+      check('L: source comparison trims the reported source', viva.vivaTransactionIsOurs({ sourceCode: ' 1234\n' }));
+      check('L: source comparison still rejects another source', !viva.vivaTransactionIsOurs({ sourceCode: '9999' }));
+      for (const name of Object.keys(checkoutEnv)) process.env[name] = '   ';
+      check('L: whitespace-only keys do not configure Viva checkout', !viva.vivaConfigured());
+      Object.assign(process.env, checkoutEnv);
+
+      process.env.VIVA_MERCHANT_ID = ' test-merchant\n';
+      process.env.VIVA_API_KEY = 'test-key ';
+      calls.length = 0;
+      await fresh.vivaWebhookVerificationKeyCached();
+      Object.assign(process.env, merchantEnv);
+      await fresh.vivaWebhookVerificationKeyCached();
+      check('L: webhook verification sends trimmed merchant credentials', callsOf('webhook-key')[0]?.headers.authorization === basic('test-merchant', 'test-key'));
+      check('L: whitespace changes do not invalidate the webhook key cache', callsOf('webhook-key').length === 1);
+
+      check('L: phone normalization preserves a leading + and removes formatting', viva.vivaPhone(orderParams.phone) === '+306912345678');
+      check('L: phone normalization handles local mobile numbers', viva.vivaPhone('6912 345 678') === '6912345678');
+      check('L: phone normalization handles landlines', viva.vivaPhone('210-1234567') === '2101234567');
+      check('L: a phone with no digits normalizes to empty, never a lone +', viva.vivaPhone('+--------') === '' && viva.vivaPhone('  ') === '');
+      calls.length = 0;
+      await viva.vivaCreateOrder(orderParams);
+      check('L: create order sends the normalized phone', JSON.parse(callsOf('order')[0].body ?? '{}').customer?.phone === '+306912345678');
+
+      calls.length = 0;
+      canned.orderQueue.push(400);
+      const retried = await viva.vivaCreateOrder(orderParams);
+      check('L: a 400 followed by a successful retry returns the exact order code', retried.orderCode === CODE_BEYOND_SAFE);
+      const orderCalls = callsOf('order');
+      check('L: the 400 fallback makes exactly two order requests', orderCalls.length === 2);
+      const { customer: firstCustomer, ...firstOrder } = JSON.parse(orderCalls[0]?.body ?? '{}');
+      const { customer: retryCustomer, ...retryOrder } = JSON.parse(orderCalls[1]?.body ?? '{}');
+      const minimal = { countryCode: 'GR', requestLang: 'el-GR' };
+      check('L: the first request includes buyer prefill', isDeepStrictEqual(firstCustomer, { email: orderParams.email, fullName: orderParams.fullName, phone: '+306912345678', ...minimal }));
+      check('L: the retry includes only country and language in customer', isDeepStrictEqual(retryCustomer, minimal));
+      check('L: the 400 fallback preserves the amount, merchant reference, source and all other order fields',
+        retryOrder.amount === orderParams.amountCents && retryOrder.merchantTrns === orderParams.orderNumber && retryOrder.sourceCode === checkoutEnv.VIVA_SOURCE_CODE && isDeepStrictEqual(retryOrder, firstOrder));
+
+      calls.length = 0;
+      canned.orderQueue.push(400, 400);
+      const twice = await viva.vivaCreateOrder(orderParams).then(() => 'resolved', (err: Error) => err.message);
+      check('L: a second 400 is reported as a final failure', /Viva create order failed \(400\)/.test(twice), twice);
+      check('L: two 400s result in exactly two order requests', callsOf('order').length === 2);
+
+      calls.length = 0;
+      canned.orderQueue.push(500);
+      const serverError = await viva.vivaCreateOrder(orderParams).then(() => 'resolved', (err: Error) => err.message);
+      check('L: a 500 is reported without a fallback request', /\(500\)/.test(serverError) && callsOf('order').length === 1, serverError);
+
+      const partialProblems = () => checkProductionConfig().filter((problem) => problem.startsWith('Viva card payments are partially configured'));
+      delete process.env.SITE_URL;
+      delete process.env.VIVA_SOURCE_CODE;
+      const missingSource = partialProblems();
+      check('L: a missing checkout key fails startup and names the key', missingSource.length === 1 && missingSource[0].includes('VIVA_SOURCE_CODE'));
+      process.env.VIVA_SOURCE_CODE = '  ';
+      check('L: a blank checkout key also fails startup', partialProblems().length === 1);
+      Object.assign(process.env, checkoutEnv);
+      check('L: complete checkout credentials pass the partial-config check', partialProblems().length === 0);
+      for (const name of Object.keys(checkoutEnv)) delete process.env[name];
+      check('L: no checkout credentials pass the partial-config check', partialProblems().length === 0);
+      process.env.VIVA_SOURCE_CODE = '1234';
+      delete process.env.VIVA_ENV;
+      check('L: a source code alone still requires an explicit Viva environment', problemsWith('VIVA_ENV').length === 1);
+      Object.assign(process.env, checkoutEnv);
+
+      const demoProblems = () => checkProductionConfig().filter((problem) => problem.startsWith('Viva is in demo mode on a public site'));
+      const publicSite = 'https://www.oilcenter.gr';
+      delete process.env.COMMERCE_ENABLED;
+      process.env.SITE_URL = publicSite;
+      process.env.VIVA_ENV = 'demo';
+      check('L: demo mode on a public site with commerce on fails startup', demoProblems().length === 1);
+      process.env.VIVA_ENV = 'live';
+      check('L: live mode passes the public-site demo check', demoProblems().length === 0);
+      process.env.VIVA_ENV = 'demo';
+      for (const localSite of ['http://localhost:3000', 'http://10.1.2.3', 'http://192.168.1.23']) {
+        process.env.SITE_URL = localSite;
+        check(`L: demo mode is allowed on ${localSite}`, demoProblems().length === 0);
+      }
+      process.env.SITE_URL = 'http://10.example.com';
+      check('L: a public DNS name with a private-address prefix still fails the demo and HTTPS checks',
+        demoProblems().length === 1 && checkProductionConfig().some((problem) => problem.includes('is not https://')));
+      process.env.SITE_URL = publicSite;
+      process.env.COMMERCE_ENABLED = 'false';
+      check('L: demo mode on a public site with commerce off passes the demo check', demoProblems().length === 0);
+      delete process.env.COMMERCE_ENABLED;
+      delete process.env.VIVA_CLIENT_ID;
+      check('L: the public-site demo guard defers to the partial-config guard when a key is missing', demoProblems().length === 0 && partialProblems().length === 1);
+      Object.assign(process.env, checkoutEnv);
+
+      const merchantWarnings = () => checkProductionWarnings().filter((warning) => warning.includes('VIVA_MERCHANT_ID'));
+      delete process.env.VIVA_MERCHANT_ID;
+      check('L: checkout with a missing merchant ID logs a startup warning', merchantWarnings().length === 1);
+      process.env.VIVA_MERCHANT_ID = merchantEnv.VIVA_MERCHANT_ID;
+      process.env.VIVA_API_KEY = '  ';
+      check('L: checkout with a blank merchant API key logs a startup warning', merchantWarnings().length === 1);
+      Object.assign(process.env, merchantEnv);
+      check('L: complete merchant credentials suppress the warning', merchantWarnings().length === 0);
+      process.env.COMMERCE_ENABLED = 'false';
+      delete process.env.VIVA_MERCHANT_ID;
+      check('L: commerce off suppresses the warning', merchantWarnings().length === 0);
+      delete process.env.COMMERCE_ENABLED;
+      for (const name of Object.keys(checkoutEnv)) delete process.env[name];
+      check('L: checkout unconfigured suppresses the warning', merchantWarnings().length === 0);
+    } finally {
+      for (const [name, value] of savedL) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      canned.orderQueue.length = 0;
+    }
+  }
 
   console.log('8. Closed gates');
   process.env.COMMERCE_ENABLED = 'false';

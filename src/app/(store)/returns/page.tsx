@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { LegalShell, OrdersNotOpenNotice } from '@/components/store/legal-shell';
+import { WITHDRAW_BUTTON_LABEL, WITHDRAW_PATH } from '@/lib/withdrawal-labels';
 import { fullAddress } from '@/lib/settings';
 import { getSettings } from '@/lib/settings.server';
 
@@ -13,7 +15,9 @@ export default async function ReturnsPage() {
 
       <h2>Δικαίωμα υπαναχώρησης 14 ημερών</h2>
       <p>Αν αγοράσατε ως καταναλωτής από το ηλεκτρονικό μας κατάστημα, έχετε δικαίωμα να υπαναχωρήσετε από την αγορά <strong>μέσα σε 14 ημερολογιακές ημέρες</strong> από την παραλαβή, χωρίς να αναφέρετε τον λόγο (άρθρο 3ε Ν. 2251/1994, Οδηγία 2011/83/ΕΕ).</p>
-      <p>Για να το ασκήσετε, ενημερώστε μας με σαφή δήλωση — {shop.email && <>με e-mail στο <a href={`mailto:${shop.email}`}>{shop.email}</a> ή </>}τηλεφωνικά στο <span className="tabular">{shop.phone}</span> — αναφέροντας τον αριθμό της παραγγελίας.</p>
+      <p>Ο πιο γρήγορος τρόπος είναι online: συμπληρώνετε τα στοιχεία σας, τα ελέγχετε, επιβεβαιώνετε, και λαμβάνετε αμέσως απόδειξη με e-mail, με την ημερομηνία και την ώρα της δήλωσης. Δεν χρειάζεται λογαριασμός.</p>
+      <p><Link href={WITHDRAW_PATH} className="not-prose inline-flex h-11 items-center rounded-xl bg-ink-900 px-5 text-sm font-semibold text-white no-underline hover:bg-ink-800">{WITHDRAW_BUTTON_LABEL}</Link></p>
+      <p>Μπορείτε επίσης να μας στείλετε οποιαδήποτε σαφή δήλωση — {shop.email && <>με e-mail στο <a href={`mailto:${shop.email}`}>{shop.email}</a>, </>}τηλεφωνικά στο <span className="tabular">{shop.phone}</span> ή στο κατάστημα — αναφέροντας τον αριθμό της παραγγελίας.</p>
 
       <h2>Προϋποθέσεις επιστροφής</h2>
       <ul>
@@ -24,8 +28,8 @@ export default async function ReturnsPage() {
 
       <h2>Πώς γίνεται η επιστροφή</h2>
       <ol>
-        <li>Επικοινωνείτε μαζί μας και σας επιβεβαιώνουμε την επιστροφή.</li>
-        <li>Στέλνετε το προϊόν, καλά συσκευασμένο, στη διεύθυνση: {shop.legalName}, {fullAddress(shop)} — ή το φέρνετε στο κατάστημα.</li>
+        <li>Υποβάλλετε τη δήλωση υπαναχώρησης (online ή όπως περιγράφεται παραπάνω).</li>
+        <li>Μέσα σε 14 ημέρες από τη δήλωση στέλνετε το προϊόν, καλά συσκευασμένο, στη διεύθυνση: {shop.legalName}, {fullAddress(shop)} — ή το φέρνετε στο κατάστημα.</li>
         <li>Μόλις το παραλάβουμε και το ελέγξουμε, σας επιστρέφουμε τα χρήματα το αργότερο μέσα σε 14 ημέρες από τη δήλωση υπαναχώρησης, με τον ίδιο τρόπο που πληρώσατε (ή σε τραπεζικό λογαριασμό για παραγγελίες με αντικαταβολή).</li>
       </ol>
       <p>Σε περίπτωση υπαναχώρησης, το κόστος αποστολής της επιστροφής βαρύνει τον πελάτη. Επιστρέφουμε την αξία των προϊόντων και τα αρχικά μεταφορικά της τυπικής αποστολής.</p>

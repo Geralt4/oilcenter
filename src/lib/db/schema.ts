@@ -319,6 +319,17 @@ export const orders = sqliteTable(
 
     /** placed while the shop was in demo mode; excluded from revenue stats */
     isTest: integer('is_test', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * When the buyer received the goods (collected in the shop, or delivered by the courier): the 14-day withdrawal period
+     * counts from this day (lib/withdrawals.ts). Entered by the owner; filled in by itself only when an order moves to
+     * «Ολοκληρώθηκε» without one. NULL = not known (never guessed from updatedAt).
+     */
+    receivedAt: integer('received_at', { mode: 'timestamp_ms' }),
+    /**
+     * A withdrawal declaration that matched this order is still unresolved: no new card payment, no move towards shipping or
+     * pickup, no automatic release (lib/withdrawals.ts). SQL default 0 so an older build can still insert orders.
+     */
+    withdrawalHold: integer('withdrawal_hold', { mode: 'boolean' }).notNull().default(false),
     adminNotes: text('admin_notes'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -398,7 +409,7 @@ export const paymentAttempts = sqliteTable(
       .notNull()
       .references(() => orders.id, { onDelete: 'cascade' }),
     provider: text('provider').notNull(),
-    /** Viva order code / Stripe session id */
+    /** Viva order code */
     ref: text('ref').notNull(),
     status: text('status').$type<PaymentAttemptStatus>().notNull().default('created'),
     transactionId: text('transaction_id'),
@@ -450,6 +461,72 @@ export const orderEvents = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [index('order_events_order_idx').on(t.orderId)],
+);
+
+// ─── Withdrawals (right of withdrawal, Art. 3za Law 2251/1994 / Art. 11a Directive 2011/83/EU) ─────────────
+/** how the declaration was tied to an order: the order page link, the buyer's account, order number + e-mail, or not at all */
+export type WithdrawalVerification = 'token' | 'account' | 'number_email' | 'none';
+export type WithdrawalOutcome = 'refunded_full' | 'refunded_partial' | 'cancelled_unpaid' | 'not_eligible' | 'withdrawn_by_customer' | 'duplicate' | 'invalid';
+
+/**
+ * A withdrawal declaration, stored exactly as the buyer confirmed it. A legal record: never deleted with its order
+ * (SET NULL), never refused, never changed after it was submitted except for the owner's resolution fields.
+ */
+export const withdrawals = sqliteTable(
+  'withdrawals',
+  {
+    id: id(),
+    /** W-0001; inserted as TMP-… and renamed from the id in the same transaction, like order numbers */
+    reference: text('reference').notNull(),
+    /** issued at the review step and signed with it (lib/withdrawals.ts): a replay of the confirmation finds this row */
+    submissionKey: text('submission_key').notNull(),
+    orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    verification: text('verification').$type<WithdrawalVerification>().notNull(),
+    fullName: text('full_name').notNull(),
+    email: text('email').notNull(),
+    orderNumberGiven: text('order_number_given'),
+    purchaseDescription: text('purchase_description'),
+    note: text('note'),
+    source: text('source').$type<'order_page' | 'public_form'>().notNull(),
+    submittedAt: integer('submitted_at', { mode: 'timestamp_ms' }).notNull(),
+    outcome: text('outcome').$type<WithdrawalOutcome>(),
+    resolutionNote: text('resolution_note'),
+    resolvedBy: text('resolved_by'),
+    resolvedAt: integer('resolved_at', { mode: 'timestamp_ms' }),
+  },
+  (t) => [
+    uniqueIndex('withdrawals_reference_uq').on(t.reference),
+    uniqueIndex('withdrawals_submission_key_uq').on(t.submissionKey),
+    index('withdrawals_order_idx').on(t.orderId),
+    index('withdrawals_open_idx').on(t.resolvedAt),
+  ],
+);
+
+export type WithdrawalMailKind = 'receipt' | 'shop_notice' | 'owner_notice';
+
+/**
+ * The mails of a withdrawal, kept apart from mail_outbox on purpose: the payment-mail sender (and an older build after a
+ * rollback) never sees these rows. Same claim / back-off rules as mail_outbox (lib/withdrawal-mail.ts).
+ */
+export const withdrawalMails = sqliteTable(
+  'withdrawal_mails',
+  {
+    id: id(),
+    withdrawalId: integer('withdrawal_id')
+      .notNull()
+      .references(() => withdrawals.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<WithdrawalMailKind>().notNull(),
+    /** fixed when the row is written: the receipt goes to the address typed in the form, the owner notice to the order's */
+    toEmail: text('to_email'),
+    createdAt: createdAt(),
+    claimedAt: integer('claimed_at', { mode: 'timestamp_ms' }),
+    sentAt: integer('sent_at', { mode: 'timestamp_ms' }),
+    nextAttemptAt: integer('next_attempt_at', { mode: 'timestamp_ms' }),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    givenUpAt: integer('given_up_at', { mode: 'timestamp_ms' }),
+  },
+  (t) => [index('withdrawal_mails_pending_idx').on(t.sentAt, t.givenUpAt), index('withdrawal_mails_withdrawal_idx').on(t.withdrawalId)],
 );
 
 // ─── Marketing ───────────────────────────────────────────────────────────────
@@ -586,6 +663,7 @@ export const variantsRelations = relations(variants, ({ one }) => ({
 export const ordersRelations = relations(orders, ({ many, one }) => ({
   items: many(orderItems),
   events: many(orderEvents),
+  withdrawals: many(withdrawals),
   customer: one(customers, { fields: [orders.customerId], references: [customers.id] }),
 }));
 
@@ -598,6 +676,15 @@ export const orderEventsRelations = relations(orderEvents, ({ one }) => ({
 }));
 
 export const customersRelations = relations(customers, ({ many }) => ({ orders: many(orders) }));
+
+export const withdrawalsRelations = relations(withdrawals, ({ one, many }) => ({
+  order: one(orders, { fields: [withdrawals.orderId], references: [orders.id] }),
+  mails: many(withdrawalMails),
+}));
+
+export const withdrawalMailsRelations = relations(withdrawalMails, ({ one }) => ({
+  withdrawal: one(withdrawals, { fields: [withdrawalMails.withdrawalId], references: [withdrawals.id] }),
+}));
 
 // ─── Row types ───────────────────────────────────────────────────────────────
 export type Brand = typeof brands.$inferSelect;
@@ -613,6 +700,8 @@ export type Coupon = typeof coupons.$inferSelect;
 export type Sale = typeof sales.$inferSelect;
 export type PaymentAttempt = typeof paymentAttempts.$inferSelect;
 export type UnmatchedPayment = typeof unmatchedPayments.$inferSelect;
+export type Withdrawal = typeof withdrawals.$inferSelect;
+export type WithdrawalMail = typeof withdrawalMails.$inferSelect;
 export type Customer = typeof customers.$inferSelect;
 export type AdminUser = typeof adminUsers.$inferSelect;
 export type ContactMessage = typeof contactMessages.$inferSelect;

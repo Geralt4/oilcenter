@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { Breadcrumbs } from '@/components/store/product-listing';
 import { ordersOpen } from '@/lib/commerce-flag';
 import { getSettings } from '@/lib/settings.server';
+import { hasRealOrders } from '@/lib/withdrawals';
 
 /**
  * First paragraph of «Αποστολές & πληρωμές» and «Επιστροφές & υπαναχώρηση» while the shop takes no online orders from the
@@ -13,6 +14,14 @@ import { getSettings } from '@/lib/settings.server';
 export async function OrdersNotOpenNotice({ covers }: { covers: string }) {
   const { shop, storefront } = await getSettings();
   if (ordersOpen(storefront)) return null;
+  // ordering was open once (a real order exists) and is closed now: the terms still bind the purchases already made
+  if (await hasRealOrders()) {
+    return (
+      <p>
+        <strong>Οι online παραγγελίες είναι προσωρινά κλειστές.</strong> Όσα περιγράφει η σελίδα ισχύουν κανονικά για τις αγορές που έχουν ήδη γίνει μέσω του ιστοτόπου. Για νέες αγορές επισκεφθείτε το κατάστημα ή καλέστε στο <span className="tabular">{shop.phone}</span>.
+      </p>
+    );
+  }
   return (
     <p>
       <strong>Οι online παραγγελίες δεν έχουν ανοίξει ακόμη.</strong> Η σελίδα περιγράφει {covers} όταν ανοίξουν. Προς το παρόν οι αγορές γίνονται στο κατάστημα ή τηλεφωνικά στο <span className="tabular">{shop.phone}</span>.

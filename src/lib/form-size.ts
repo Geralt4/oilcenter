@@ -25,11 +25,11 @@ export function formTooBig(fd: FormData, maxKb = DEFAULT_MAX_KB): boolean {
 }
 
 /**
- * Read a JSON body without ever buffering more than `maxBytes`. Next hands route handlers a stream,
+ * Read a UTF-8 request body without ever buffering more than `maxBytes`. Next hands route handlers a stream,
  * so the size can be enforced while reading — a false or missing Content-Length cannot get around it.
  * Returns `{ ok: false, tooLarge: true }` once the cap is crossed.
  */
-export async function readJsonLimited(request: Request, maxBytes = 64 * 1024): Promise<{ ok: true; value: unknown } | { ok: false; tooLarge: boolean }> {
+export async function readTextLimited(request: Request, maxBytes = 64 * 1024): Promise<{ ok: true; text: string } | { ok: false; tooLarge: boolean }> {
   const declared = Number(request.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, tooLarge: true };
   if (!request.body) return { ok: false, tooLarge: false };
@@ -50,8 +50,15 @@ export async function readJsonLimited(request: Request, maxBytes = 64 * 1024): P
   } catch {
     return { ok: false, tooLarge: false };
   }
+  return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
+}
+
+/** Same streaming cap as `readTextLimited`, then parses the UTF-8 text as JSON. */
+export async function readJsonLimited(request: Request, maxBytes = 64 * 1024): Promise<{ ok: true; value: unknown } | { ok: false; tooLarge: boolean }> {
+  const read = await readTextLimited(request, maxBytes);
+  if (!read.ok) return read;
   try {
-    return { ok: true, value: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
+    return { ok: true, value: JSON.parse(read.text) };
   } catch {
     return { ok: false, tooLarge: false };
   }

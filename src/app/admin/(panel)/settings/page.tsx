@@ -1,7 +1,7 @@
 import { Download } from 'lucide-react';
 import { asc, eq } from 'drizzle-orm';
 import QRCode from 'qrcode';
-import { addAdmin, beginTotpEnrollment, changeAdminPassword, confirmAdminIdentity, confirmTotpEnrollment, disableTotp, removeAdmin, resetAdminMfa, saveSettings } from '@/app/admin/actions';
+import { addAdmin, beginTotpEnrollment, changeAdminPassword, confirmAdminIdentity, confirmTotpEnrollment, deleteCustomerAccount, disableTotp, removeAdmin, resetAdminMfa, saveSettings } from '@/app/admin/actions';
 import { AdminForm, ConfirmButton } from '@/components/admin/admin-form';
 import { Card, Check, Field, PageHeader } from '@/components/admin/ui';
 import { buttonClass } from '@/components/ui/button';
@@ -58,11 +58,13 @@ export default async function AdminSettingsPage({ searchParams }: { searchParams
               ? 'Ο κωδικός επαλήθευσης δεν ήταν σωστός ή είχε ήδη χρησιμοποιηθεί. Περιμένετε τον επόμενο κωδικό.'
               : mfaParam === 'password'
                 ? 'Ο κωδικός που γράψατε δεν ήταν σωστός. Για να ενεργοποιήσετε την επαλήθευση δύο βημάτων χρειάζεται ο τρέχων κωδικός σας.'
-                : 'Πολλές προσπάθειες. Δοκιμάστε ξανά σε λίγα λεπτά.'}
+                : mfaParam === 'active'
+                  ? 'Η επαλήθευση δύο βημάτων είναι ήδη ενεργή. Για να αλλάξετε εφαρμογή, απενεργοποιήστε την πρώτα με τον τρέχοντα κωδικό και ενεργοποιήστε την ξανά.'
+                  : 'Πολλές προσπάθειες. Δοκιμάστε ξανά σε λίγα λεπτά.'}
         </p>
       )}
 
-      <Card title="Επιβεβαίωση ταυτότητας" description="Η προσθήκη ή αφαίρεση διαχειριστών, η επαναφορά 2FA, η λήψη αντιγράφου της βάσης και η αλλαγή κωδικού (όταν έχετε ενεργή επαλήθευση δύο βημάτων) απαιτούν φρέσκια επιβεβαίωση. Το ίδιο και οι ρυθμίσεις που επηρεάζουν τα χρήματα ή το αν το κατάστημα είναι δημόσιο: τραπεζικοί λογαριασμοί, τρόποι πληρωμής, μεταφορικά, ΦΠΑ, δοκιμαστική λειτουργία και άνοιγμα ή κλείσιμο των online παραγγελιών. Έτσι μια κλεμμένη συνεδρία δεν αρκεί. Η επιβεβαίωση ισχύει για 5 λεπτά." className="mb-6 max-w-xl">
+      <Card title="Επιβεβαίωση ταυτότητας" description="Η προσθήκη ή αφαίρεση διαχειριστών, η επαναφορά 2FA, η διαγραφή λογαριασμού πελάτη, η λήψη αντιγράφου της βάσης και η αλλαγή κωδικού (όταν έχετε ενεργή επαλήθευση δύο βημάτων) απαιτούν φρέσκια επιβεβαίωση. Το ίδιο και οι ρυθμίσεις που επηρεάζουν τα χρήματα ή το αν το κατάστημα είναι δημόσιο: τραπεζικοί λογαριασμοί, τρόποι πληρωμής, μεταφορικά, ΦΠΑ, δοκιμαστική λειτουργία και άνοιγμα ή κλείσιμο των online παραγγελιών. Έτσι μια κλεμμένη συνεδρία δεν αρκεί. Η επιβεβαίωση ισχύει για 5 λεπτά." className="mb-6 max-w-xl">
         <div id="identity">
         {sudo ? (
           <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm font-medium text-emerald-800">Η ταυτότητα είναι επιβεβαιωμένη για αυτή τη συνεδρία (έως 5 λεπτά από την επιβεβαίωση).</p>
@@ -311,6 +313,20 @@ export default async function AdminSettingsPage({ searchParams }: { searchParams
             </div>
           </AdminForm>
         </div>
+      </Card>
+
+      <Card
+        title="Διαγραφή λογαριασμού πελάτη"
+        description="Όταν ένας πελάτης ζητήσει να διαγραφεί ο λογαριασμός του, όπως υπόσχεται η Πολιτική απορρήτου. Διαγράφονται τα στοιχεία του λογαριασμού (όνομα, τηλέφωνο, διεύθυνση, κωδικός) και ο πελάτης αποσυνδέεται. Οι παραγγελίες του μένουν, γιατί τις κρατάμε όσο ορίζει η φορολογική νομοθεσία, αλλά δεν συνδέονται πια με λογαριασμό. Χρειάζεται πρώτα επιβεβαίωση ταυτότητας."
+        className="mt-6 max-w-2xl"
+      >
+        <AdminForm action={deleteCustomerAccount} submitLabel="Οριστική διαγραφή λογαριασμού" variant="dark" resetOnSuccess>
+          <Field label="E-mail του λογαριασμού"><input type="email" name="customerEmail" required autoComplete="off" className="field" /></Field>
+          <label className="mt-3 flex items-start gap-2 text-sm text-ink-700">
+            <input type="checkbox" name="confirmDelete" required className="mt-0.5" />
+            Το ζήτησε ο ίδιος ο πελάτης. Η διαγραφή είναι οριστική και δεν αναιρείται.
+          </label>
+        </AdminForm>
       </Card>
 
       <Card

@@ -16,6 +16,8 @@ const MAILS: Partial<Record<string, MailKind[]>> = {
   amount_mismatch: ['payment_alert'],
   currency_mismatch: ['payment_alert'],
   late_cancelled: ['payment_alert'],
+  // paid while on hold for a withdrawal: no «thank you» to the buyer, the owner decides
+  held_withdrawal: ['payment_alert'],
 };
 
 /** Call inside the transaction that records the payment: the mails are saved together with it or not at all. */

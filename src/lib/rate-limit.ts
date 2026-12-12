@@ -10,13 +10,15 @@ import { db } from '@/lib/db';
  * take the last slot, and SQLite serialises the writes.
  *
  * Fixed windows allow a burst of up to 2× the limit around a window boundary; that is the deliberate
- * trade for a single atomic statement. Every caller here uses windows of 60 minutes or less (the longest is the
- * failed-password counter below), and the attempt budget is low enough that the boundary burst is not meaningful.
+ * trade for a single atomic statement. Most callers use windows of 60 minutes or less; the longest is the 24-hour
+ * per-address cap on withdrawal receipts. The attempt budgets are low enough that the boundary burst is not meaningful.
  *
  * Keys are hashed before storage: the table never contains an IP address or an e-mail address.
  */
 
-const SWEEP_AGE_MS = 2 * 60 * 60 * 1000; // every caller uses windows <= 60 min
+// A row is swept only once it is older than the LONGEST window in use (24 h, withdraw-to:<email>). Sweeping sooner resets
+// that caller's counter mid-window: a 2-hour age once let the 5-a-day receipt cap reach about 60 a day.
+const SWEEP_AGE_MS = 25 * 60 * 60 * 1000;
 let lastSweep = 0;
 
 export type LimitResult = { ok: boolean; retryAfterSec: number };
@@ -82,6 +84,22 @@ export async function clientIp(): Promise<string> {
   const { headers } = await import('next/headers');
   const h = await headers();
   return pickClientIp(h.get('x-forwarded-for'), proxyHops(process.env.TRUSTED_PROXY_HOPS), h.get('x-real-ip'));
+}
+
+/**
+ * One IPv6 visitor owns a whole /64: count the prefix, or rotating inside it would reset the limit. An IPv4 address written in
+ * IPv6 form (::ffff:203.0.113.5, as a dual-stack proxy may pass it on) is that IPv4 address, not a /64 shared by every IPv4 visitor.
+ */
+export function ipKey(ip: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip.trim());
+  if (mapped) return mapped[1];
+  if (!ip.includes(':')) return ip;
+  const full = ip.split('%')[0];
+  const [head, tail = ''] = full.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = full.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return `${groups.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
 
 /**

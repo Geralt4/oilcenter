@@ -91,7 +91,7 @@ export default async function AdminOrdersPage({ searchParams }: { searchParams: 
                 <td className={td}><Link href={`/admin/orders/${o.id}`} className="tabular font-semibold text-petrol-500 hover:underline">{o.number}</Link><span className="block text-xs text-ink-500">{formatDateTime(o.createdAt)}</span></td>
                 <td className={td}>{o.firstName} {o.lastName}{o.isTest && <span className="ml-1.5 rounded bg-petrol-100 px-1.5 py-0.5 text-[0.625rem] font-bold text-petrol-700">TEST</span>}<span className="tabular block text-xs text-ink-500">{o.phone}</span></td>
                 <td className={td}>{SHIPPING_LABELS[o.shippingMethod]}<span className="block text-xs text-ink-500">{PAYMENT_LABELS[o.paymentMethod]}</span></td>
-                <td className={td}><StatusBadge status={o.status} /></td>
+                <td className={td}><StatusBadge status={o.status} />{o.withdrawalHold && <span className="mt-1 block w-fit rounded bg-amber-200 px-1.5 py-0.5 text-[0.625rem] font-bold text-amber-950">ΥΠΑΝΑΧΩΡΗΣΗ · ΑΝΑΜΟΝΗ</span>}</td>
                 <td className={td}><PaymentBadge status={o.paymentStatus} /></td>
                 <td className={cn(td, 'tabular text-right font-semibold')}>{formatPrice(o.totalCents)}</td>
               </tr>

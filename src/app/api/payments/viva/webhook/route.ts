@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { commerceEnabled } from '@/lib/commerce-flag';
+import { readTextLimited } from '@/lib/form-size';
 import { addOrderEvent } from '@/lib/orders';
 import { findOrderByPayment, setAttemptStatus } from '@/lib/payments/attempts';
 import { reportUnmatchedPayment, settleCardPayment } from '@/lib/payments/settle';
@@ -33,7 +34,10 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   if (!commerceEnabled()) return NextResponse.json({ error: 'commerce_disabled' }, { status: 503 });
-  const text = await request.text();
+  // Viva webhook events are small JSON payloads; keep the raw text (for the 16-digit OrderCode regex) under a streaming 64 KB cap.
+  const body = await readTextLimited(request, 64 * 1024);
+  if (!body.ok) return NextResponse.json({ error: body.tooLarge ? 'too_large' : 'bad_json' }, { status: body.tooLarge ? 413 : 400 });
+  const text = body.text;
   let payload: { EventTypeId?: number; EventData?: { TransactionId?: string; StatusId?: string } };
   try {
     const parsed: unknown = JSON.parse(text);
@@ -80,11 +84,26 @@ export async function POST(request: Request) {
     }
 
     if (eventType === EVENT_PAYMENT_CREATED) {
-      if (tx.paid) await settleCardPayment(order, { provider: 'viva', ref: transactionId, amountCents: tx.amountCents, currency: tx.currency, attemptRef: orderCode });
+      if (tx.paid) {
+        await settleCardPayment(order, { provider: 'viva', ref: transactionId, amountCents: tx.amountCents, currency: tx.currency, attemptRef: orderCode });
+      } else if (tx.statusId === 'A' && (await setAttemptStatus('viva', orderCode, 'processing', transactionId, ['created', 'failed']))) {
+        // Delayed payment still settling (e.g. IRIS, including after an earlier declined card on the same checkout):
+        // mark processing so retryCardPayment and the 2-hour sweep leave it alone.
+        await addOrderEvent(order.id, 'payment', `Η πληρωμή είναι σε επεξεργασία: δεν έχει εισπραχθεί ακόμη (viva, αναφορά ${transactionId}).`);
+      }
+    } else if (!tx.paid && tx.statusId === 'A') {
+      // "Failed", but Viva's own read-back still says pending (e.g. IRIS still settling): the event is forged or Viva's data
+      // lags. Failing the attempt now would unlock a second payment and the 2-hour cancel while the first can still settle,
+      // so nothing changes and Viva is asked for another delivery, as for the lagging 1796 above.
+      console.warn(`[viva] webhook 1798 for ${transactionId}, but the read-back still says pending: asking Viva to retry`);
+      return NextResponse.json({ error: 'retry' }, { status: 500 });
     } else if (!tx.paid && order.paymentStatus !== 'paid') {
-      // One event per checkout: the status move is the guard against Viva repeating the notification. The order itself is
-      // left as it is: the buyer may retry, or still pay (a later 1796 settles it normally).
-      if (await setAttemptStatus('viva', orderCode, 'failed', transactionId, ['created'])) {
+      // One event per transition: a created attempt fails directly, while a processing attempt (e.g. IRIS) is only released
+      // by its OWN failure — a late 1798 for an earlier declined card on the same checkout must not undo a pending IRIS payment.
+      const moved =
+        (await setAttemptStatus('viva', orderCode, 'failed', transactionId, ['created'])) ||
+        (await setAttemptStatus('viva', orderCode, 'failed', transactionId, ['processing'], undefined, transactionId));
+      if (moved) {
         await addOrderEvent(order.id, 'payment', `Η πληρωμή με κάρτα απέτυχε (viva, αναφορά ${transactionId}).`);
       }
     }

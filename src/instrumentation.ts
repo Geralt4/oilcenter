@@ -93,4 +93,15 @@ export async function register() {
   };
   setTimeout(sweepMail, 90_000).unref();
   setInterval(sweepMail, 10 * 60 * 1000).unref();
+
+  // Withdrawal receipts and notices (lib/withdrawal-mail.ts): sent right after the declaration, retried here. NOT paused with
+  // commerce: buyers can withdraw from earlier purchases while the checkout is closed, and the receipt is owed at once.
+  const { deliverPendingWithdrawalMail } = await import('@/lib/withdrawal-mail');
+  const sweepWithdrawalMail = () => {
+    deliverPendingWithdrawalMail()
+      .then((sent) => sent > 0 && console.log(`[withdrawal-mail] sent ${sent} queued withdrawal mail(s)`))
+      .catch((err) => console.error('[withdrawal-mail] sweep failed', err instanceof Error ? err.message : err));
+  };
+  setTimeout(sweepWithdrawalMail, 45_000).unref();
+  setInterval(sweepWithdrawalMail, 5 * 60 * 1000).unref();
 }

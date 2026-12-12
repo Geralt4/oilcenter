@@ -13,6 +13,7 @@ import { useModal } from '@/components/ui/use-modal';
 import type { BrandWithCount, CategoryNode } from '@/lib/catalog';
 import { mapsDirectionsUrl, type ShopSettings } from '@/lib/settings';
 import { cn, telHref } from '@/lib/utils';
+import { WITHDRAW_BUTTON_LABEL, WITHDRAW_PATH } from '@/lib/withdrawal-labels';
 
 type Props = { tree: CategoryNode[]; brands: BrandWithCount[]; shop: ShopSettings['shop']; customerName: string | null };
 
@@ -110,6 +111,7 @@ export function MobileNav({ tree, brands, shop, customerName }: Props) {
                 <li><Link href="/contact" className="block rounded-xl bg-ink-50 px-3 py-3">Επικοινωνία</Link></li>
                 {canOrder && <li><Link href="/order-status" className="block rounded-xl bg-ink-50 px-3 py-3">Η παραγγελία μου</Link></li>}
                 {canOrder && <li><Link href="/shipping-payments" className="block rounded-xl bg-ink-50 px-3 py-3">Αποστολές</Link></li>}
+                {canOrder && <li className="col-span-2"><Link href={WITHDRAW_PATH} className="block rounded-xl bg-ink-50 px-3 py-3">{WITHDRAW_BUTTON_LABEL}</Link></li>}
               </ul>
               <SocialLinks shop={shop} className="mt-4 border-t border-line pt-4" />
             </nav>

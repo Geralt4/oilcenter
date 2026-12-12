@@ -31,6 +31,7 @@ const PROBLEMS: Partial<Record<PaymentOutcome, string>> = {
   paid_after_manual: 'Ήρθε η πληρωμή του πάροχου για παραγγελία που είχατε σημειώσει εξοφλημένη χειροκίνητα. Πιθανότατα είναι τα ίδια χρήματα: αν είχατε εισπράξει και με άλλον τρόπο, επιστρέψτε το ένα από τα δύο.',
   paid_after_refund: 'Ήρθε η πληρωμή του πάροχου για παραγγελία που είχατε σημειώσει εξοφλημένη χειροκίνητα και μετά επιστραφείσα. Ελέγξτε στον πάροχο πληρωμών αν αυτή η πληρωμή έχει ήδη επιστραφεί· αν όχι, επιστρέψτε την.',
   duplicate_payment: 'Η παραγγελία πληρώθηκε δύο φορές, με δύο διαφορετικές πληρωμές. Επιστρέψτε τα χρήματα της δεύτερης στον πάροχο πληρωμών και πατήστε «Το χειρίστηκα» (όχι «Επιστροφή χρημάτων», που αφορά ολόκληρη την παραγγελία).',
+  held_withdrawal: 'Εισπράχθηκε πληρωμή για παραγγελία που είναι σε αναμονή λόγω δήλωσης υπαναχώρησης. Η παραγγελία δεν προχώρησε: επιστρέψτε τα χρήματα από τον πάροχο πληρωμών και σημειώστε «Επιστροφή χρημάτων», ή χειριστείτε τη δήλωση και προχωρήστε την παραγγελία.',
   late_cancelled: 'Εισπράχθηκε πληρωμή για παραγγελία που είχε ήδη ακυρωθεί. Επιστρέψτε τα χρήματα στον πάροχο πληρωμών (ή επικοινωνήστε με τον πελάτη) και σημειώστε «Επιστροφή χρημάτων».',
 };
 
@@ -158,10 +159,17 @@ export async function deliverPendingMail(filter: { orderId?: number; unmatchedId
   }
 }
 
-/** How many payment mails were given up in the last GIVEN_UP_WINDOW_DAYS days (shown on the admin dashboard checklist). */
+/**
+ * How many payment mails of ORDERS were given up in the last GIVEN_UP_WINDOW_DAYS days and never sent (the dashboard checklist).
+ * The same rows the «?mail=failed» order list shows and «Επαναποστολή e-mail» resends. A given-up alert about a payment that
+ * matches no order is left out: it has no order to open, and the payment itself stays in the dashboard's problem box.
+ */
 export async function countGivenUpMails(): Promise<number> {
   const since = new Date(Date.now() - GIVEN_UP_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  const [row] = await db.select({ n: count() }).from(mailOutbox).where(and(isNotNull(mailOutbox.givenUpAt), gte(mailOutbox.givenUpAt, since)));
+  const [row] = await db
+    .select({ n: count() })
+    .from(mailOutbox)
+    .where(and(isNotNull(mailOutbox.orderId), isNotNull(mailOutbox.givenUpAt), isNull(mailOutbox.sentAt), gte(mailOutbox.givenUpAt, since)));
   return row?.n ?? 0;
 }
 

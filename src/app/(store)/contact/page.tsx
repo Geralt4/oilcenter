@@ -5,6 +5,7 @@ import { Breadcrumbs } from '@/components/store/product-listing';
 import { StoreLocation } from '@/components/store/store-location';
 import { jsonLdString, localBusinessJsonLd } from '@/lib/seo';
 import { getSettings } from '@/lib/settings.server';
+import { createFormChallenge } from '@/lib/spam-guard';
 
 export const metadata: Metadata = {
   title: 'Επικοινωνία & χάρτης',
@@ -14,6 +15,7 @@ export const metadata: Metadata = {
 
 export default async function ContactPage() {
   const settings = await getSettings();
+  const challenge = createFormChallenge('contact');
   return (
     <div className="container-page py-6 sm:py-8">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdString(localBusinessJsonLd(settings)) }} />
@@ -30,7 +32,7 @@ export default async function ContactPage() {
           <p className="mt-3 text-ink-600">Ψάχνετε λάδι για συγκεκριμένο όχημα; Η <Link href="/find-my-oil" className="font-semibold text-petrol-500 underline underline-offset-2 hover:text-petrol-700">φόρμα οχήματος</Link> μάς δίνει ό,τι χρειαζόμαστε για να σας απαντήσουμε σωστά.</p>
           {settings.shop.fax && <p className="mt-4 text-sm text-ink-500">Fax: <span className="tabular">{settings.shop.fax}</span></p>}
         </div>
-        <ContactForm />
+        <ContactForm challenge={challenge} shopPhone={settings.shop.phone} />
       </section>
     </div>
   );

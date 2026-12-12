@@ -18,13 +18,8 @@ function check(name: string, ok: boolean, detail?: unknown) {
 
 async function main() {
   dir = await cloneDatabase('oc-test-');
-  // The Stripe return route chooses the client address through next/headers, which has no request scope here:
-  // a mutable header map lets each case pick its own address.
+  // next/headers has no request scope here: code that reads a request header gets an empty map.
   const requestHeaders = new Map<string, string>();
-  const fromIp = (ip: string | null) => {
-    if (ip) requestHeaders.set('x-forwarded-for', ip);
-    else requestHeaders.delete('x-forwarded-for');
-  };
   const headersPath = require.resolve('next/headers');
   require.cache[headersPath] = {
     id: headersPath, filename: headersPath, loaded: true,
@@ -500,7 +495,7 @@ async function main() {
     check('a payment on the older checkout still finds the order', (await findOrderByPayment('viva', 'att-old-6'))?.id === o6.id);
     check('an unknown ref finds nothing', (await findOrderByPayment('viva', 'no-such-ref-6')) === null);
     check('viva falls back to merchantTrns for a card order', (await findOrderByPayment('viva', '999', o6.number))?.id === o6.id);
-    check('the merchantTrns fallback does not apply to stripe', (await findOrderByPayment('stripe', '999', o6.number)) === null);
+    check('the merchantTrns fallback is for viva only', (await findOrderByPayment('other', '999', o6.number)) === null);
     const dupError = await recordPaymentAttempt(o6.id, { provider: 'viva', ref: 'att-old-6' }).then(() => null, (e: unknown) => e);
     check('a duplicate (provider, ref) attempt does not throw', dupError === null, dupError);
     const rows6Again = await db.select().from(paymentAttempts).where(eq(paymentAttempts.orderId, o6.id));
@@ -884,6 +879,32 @@ async function main() {
     check('a repeat of the same payment → already_paid', (await recordPayment(mp.id, mpInfo)) === 'already_paid');
     check('…and writes no new event', (await manualEvents()).length === 1, (await manualEvents()).length);
 
+    // Marked paid by hand, then a gateway payment that cannot be that money, or arrives after the owner cancelled the order.
+    const { mailOutbox: outboxTable } = await import('../src/lib/db/schema');
+    const queuedKinds = async (orderId: number) => (await db.select({ kind: outboxTable.kind }).from(outboxTable).where(eq(outboxTable.orderId, orderId))).map((r) => r.kind).sort();
+    const mw = await newCard();
+    await recordPaymentAttempt(mw.id, { provider: 'viva', ref: 'R-MAN-W' });
+    await db.update(orders).set({ paymentStatus: 'paid', paidAt: new Date() }).where(eq(orders.id, mw.id));
+    check('a wrong amount on an order marked paid by hand → amount_mismatch', (await recordPayment(mw.id, { provider: 'viva', ref: 'T-MAN-W', amountCents: mw.totalCents + 100, attemptRef: 'R-MAN-W' })) === 'amount_mismatch');
+    const mwRow = await row(mw.id);
+    check('…the wrong payment is not attached to the order', mwRow.paymentTransactionId === null, mwRow.paymentTransactionId);
+    check("…the attempt becomes 'mismatch' and the order is flagged", (await attemptByRef('R-MAN-W'))?.status === 'mismatch' && mwRow.paymentFlag === 'review', [await attemptByRef('R-MAN-W'), mwRow.paymentFlag]);
+    check('…only the owner is mailed, no «thank you» to the buyer', JSON.stringify(await queuedKinds(mw.id)) === JSON.stringify(['payment_alert']), await queuedKinds(mw.id));
+    const mu = await newCard();
+    await recordPaymentAttempt(mu.id, { provider: 'viva', ref: 'R-MAN-U' });
+    await db.update(orders).set({ paymentStatus: 'paid', paidAt: new Date() }).where(eq(orders.id, mu.id));
+    check('a payment in another currency on an order marked paid by hand → currency_mismatch', (await recordPayment(mu.id, { provider: 'viva', ref: 'T-MAN-U', amountCents: mu.totalCents, currency: 'USD', attemptRef: 'R-MAN-U' })) === 'currency_mismatch');
+    check('…and it is not attached to the order', (await row(mu.id)).paymentTransactionId === null, (await row(mu.id)).paymentTransactionId);
+    const mc = await newCard();
+    await recordPaymentAttempt(mc.id, { provider: 'viva', ref: 'R-MAN-C' });
+    await db.update(orders).set({ paymentStatus: 'paid', paidAt: new Date(), status: 'cancelled' }).where(eq(orders.id, mc.id));
+    check('a payment on an order marked paid by hand and then cancelled → late_cancelled', (await recordPayment(mc.id, { provider: 'viva', ref: 'T-MAN-C', amountCents: mc.totalCents, attemptRef: 'R-MAN-C' })) === 'late_cancelled');
+    const mcRow = await row(mc.id);
+    check('…the order stays cancelled and flagged, with the payment reference kept', mcRow.status === 'cancelled' && mcRow.paymentFlag === 'review' && mcRow.paymentTransactionId === 'T-MAN-C', [mcRow.status, mcRow.paymentFlag, mcRow.paymentTransactionId]);
+    check('…only the owner is mailed, no «thank you» to the buyer', JSON.stringify(await queuedKinds(mc.id)) === JSON.stringify(['payment_alert']), await queuedKinds(mc.id));
+    const mcEvents = (await eventsOf(mc.id)).filter((e) => e.message.includes('ακυρωμένη'));
+    check('…the timeline says it was marked paid by hand and is cancelled (one event)', mcEvents.length === 1 && mcEvents[0].message.includes('ΠΡΟΣΟΧΗ'), mcEvents.map((e) => e.message));
+
     console.log('  Refunded by hand, then paid');
     const mr = await newCard();
     await recordPaymentAttempt(mr.id, { provider: 'viva', ref: 'R-MR-1' });
@@ -1082,17 +1103,9 @@ async function main() {
     check('a cash-on-delivery order has no such suffix', !!codFull && !newOrderNotificationMail(codFull, settingsNow).subject.includes('ΑΝΑΜΕΝΕΤΑΙ'), codFull?.paymentMethod);
   }
 
-  console.log('Payment fixes (older Stripe checkouts, processing payments, renamed coupons)');
+  console.log('Card orders: renamed and recreated coupons, payment mail queue');
   {
     const { recordPaymentAttempt } = await import('../src/lib/payments/attempts');
-    const { releaseAbandonedCardOrders } = await import('../src/lib/orders');
-    const { paymentAttempts } = await import('../src/lib/db/schema');
-    process.env.STRIPE_SECRET_KEY = 'sk_test_dummy';
-    process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_dummy';
-    const { POST } = await import('../src/app/api/payments/stripe/webhook/route');
-    const { stripe } = await import('../src/lib/payments/stripe');
-    const row = async (id: number) => (await db.select().from(orders).where(eq(orders.id, id)))[0];
-    const attemptOf = async (ref: string) => (await db.select().from(paymentAttempts).where(eq(paymentAttempts.ref, ref)))[0];
     const cardOpts = { customerId: null, cardProviderConfigured: true };
     await db.update(variants).set({ trackStock: true, stock: 20 }).where(eq(variants.id, variant.id));
     const newCard = async (extra: Record<string, unknown> = {}) => {
@@ -1100,146 +1113,6 @@ async function main() {
       if (!r.ok) throw new Error(`card order not created: ${r.message}`);
       return r.order;
     };
-    // a signed Stripe event, delivered to the real webhook route
-    let eventNo = 0;
-    const deliver = (type: string, session: Record<string, unknown>) => {
-      const payload = JSON.stringify({ id: `evt_t${++eventNo}`, object: 'event', type, data: { object: { object: 'checkout.session', ...session } } });
-      const signature = stripe().webhooks.generateTestHeaderString({ payload, secret: 'whsec_test_dummy' });
-      return POST(new Request('http://localhost/api/payments/stripe/webhook', { method: 'POST', headers: { 'stripe-signature': signature }, body: payload }));
-    };
-    const session = (id: string, order: { id: number; totalCents: number }, paid: boolean) => ({ id, payment_status: paid ? 'paid' : 'unpaid', status: 'complete', metadata: { orderId: String(order.id) }, amount_total: order.totalCents, payment_intent: `pi_${id}` });
-
-    console.log('  Stripe: a payment on an older checkout');
-    const sA = await newCard();
-    await recordPaymentAttempt(sA.id, { provider: 'stripe', ref: 'cs_old_A' });
-    await recordPaymentAttempt(sA.id, { provider: 'stripe', ref: 'cs_new_B' });
-    const answer = await deliver('checkout.session.completed', session('cs_old_A', sA, true));
-    check('the webhook answers 200 for the older checkout', answer.status === 200, answer.status);
-    check('…and the order IS paid (not left unpaid behind a 200)', (await row(sA.id)).paymentStatus === 'paid', (await row(sA.id)).paymentStatus);
-
-    console.log('  Stripe: a delayed payment is "processing", not open');
-    const sP = await newCard();
-    await recordPaymentAttempt(sP.id, { provider: 'stripe', ref: 'cs_proc_P' });
-    await deliver('checkout.session.completed', session('cs_proc_P', sP, false));
-    check('the unpaid-but-complete session is remembered as processing', (await attemptOf('cs_proc_P'))?.status === 'processing', (await attemptOf('cs_proc_P'))?.status);
-    check('…the order is still unpaid', (await row(sP.id)).paymentStatus === 'pending');
-    await db.update(orders).set({ createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000) }).where(eq(orders.id, sP.id));
-    await db.update(paymentAttempts).set({ createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000) }).where(eq(paymentAttempts.ref, 'cs_proc_P'));
-    await releaseAbandonedCardOrders();
-    check('…and the 2 h release does not cancel it', (await row(sP.id)).status === 'pending', (await row(sP.id)).status);
-    const { hasProcessingPayment } = await import('../src/lib/payments/attempts');
-    check('…and a retry is blocked while it is processing', (await hasProcessingPayment(sP.id)) === true);
-    await deliver('checkout.session.async_payment_succeeded', session('cs_proc_P', sP, true));
-    const sPaid = await row(sP.id);
-    check('when the money arrives the order is paid and confirmed', sPaid.paymentStatus === 'paid' && sPaid.status === 'confirmed', [sPaid.paymentStatus, sPaid.status]);
-    check('…and the attempt is paid', (await attemptOf('cs_proc_P'))?.status === 'paid', (await attemptOf('cs_proc_P'))?.status);
-
-    const sF = await newCard();
-    await recordPaymentAttempt(sF.id, { provider: 'stripe', ref: 'cs_proc_F' });
-    await deliver('checkout.session.completed', session('cs_proc_F', sF, false));
-    await deliver('checkout.session.async_payment_failed', session('cs_proc_F', sF, false));
-    check('a delayed payment that fails frees the order for a retry', (await attemptOf('cs_proc_F'))?.status === 'failed' && (await hasProcessingPayment(sF.id)) === false, (await attemptOf('cs_proc_F'))?.status);
-
-    console.log('  Stripe: the currency is checked');
-    {
-      const { mailOutbox, orderEvents } = await import('../src/lib/db/schema');
-      const { GET: stripeReturn } = await import('../src/app/api/payments/stripe/return/route');
-      const alertsOf = async (orderId: number) => (await db.select().from(mailOutbox).where(eq(mailOutbox.orderId, orderId))).filter((m) => m.problem === 'currency_mismatch');
-      const usdEvent = async (orderId: number) => (await db.select().from(orderEvents).where(eq(orderEvents.orderId, orderId))).some((e) => e.message.includes('νόμισμα USD'));
-
-      const sU = await newCard();
-      await recordPaymentAttempt(sU.id, { provider: 'stripe', ref: 'cs_usd_W' });
-      const hookUsd = await deliver('checkout.session.completed', { ...session('cs_usd_W', sU, true), currency: 'usd' });
-      const rU = await row(sU.id);
-      check('webhook: a paid Stripe session in USD answers 200', hookUsd.status === 200, hookUsd.status);
-      check('…the order is NOT paid and is flagged for review', rU.paymentStatus !== 'paid' && rU.paymentFlag === 'review', [rU.paymentStatus, rU.paymentFlag]);
-      check('…the checkout is marked as a mismatch', (await attemptOf('cs_usd_W'))?.status === 'mismatch', (await attemptOf('cs_usd_W'))?.status);
-      check('…the order history names USD (outcome currency_mismatch)', await usdEvent(sU.id));
-      check('…and the owner alert is queued as a currency mismatch', (await alertsOf(sU.id)).length === 1, (await alertsOf(sU.id)).length);
-
-      const sR = await newCard();
-      await recordPaymentAttempt(sR.id, { provider: 'stripe', ref: 'cs_usd_R' });
-      const sessions = stripe().checkout.sessions as unknown as { retrieve: (id: string) => Promise<unknown> };
-      const realRetrieve = sessions.retrieve;
-      sessions.retrieve = async () => ({ ...session('cs_usd_R', sR, true), client_reference_id: sR.number, currency: 'usd' });
-      try {
-        const back = await stripeReturn(new Request('http://localhost/api/payments/stripe/return?session_id=cs_usd_R'));
-        const rR = await row(sR.id);
-        check('return route: a USD payment goes to the review page, without the secret order link', back.headers.get('location')?.endsWith('/order-status?payment=review') === true && !back.headers.get('location')?.includes(`/order/${sR.number}`), back.headers.get('location'));
-        check('…the order is NOT paid, flagged, and the history names USD', rR.paymentStatus !== 'paid' && rR.paymentFlag === 'review' && (await usdEvent(sR.id)), [rR.paymentStatus, rR.paymentFlag]);
-      } finally {
-        sessions.retrieve = realRetrieve;
-      }
-
-      const sE = await newCard();
-      await recordPaymentAttempt(sE.id, { provider: 'stripe', ref: 'cs_eur_lc' });
-      await deliver('checkout.session.completed', { ...session('cs_eur_lc', sE, true), currency: 'eur' });
-      const rE = await row(sE.id);
-      check('webhook: lowercase «eur» is accepted as EUR, the order is paid and not flagged', rE.paymentStatus === 'paid' && rE.paymentFlag !== 'review' && (await alertsOf(sE.id)).length === 0, [rE.paymentStatus, rE.paymentFlag]);
-    }
-
-    console.log('  Stripe: the return link is only handed out for a paid, normal order');
-    {
-      const { GET: stripeReturn } = await import('../src/app/api/payments/stripe/return/route');
-      const { cancelOrder } = await import('../src/lib/orders');
-      const sessions = stripe().checkout.sessions as unknown as { retrieve: (id: string) => Promise<unknown> };
-      const realRetrieve = sessions.retrieve;
-      const answers: Record<string, Record<string, unknown>> = {};
-      sessions.retrieve = async (id: string) => answers[id];
-      const url = (id: string) => `http://localhost/api/payments/stripe/return?session_id=${id}`;
-      const secretLink = (res: Response) => {
-        const location = res.headers.get('location') ?? '';
-        return location.includes('/order/') && location.includes('t=');
-      };
-      try {
-        const normal = await newCard();
-        await recordPaymentAttempt(normal.id, { provider: 'stripe', ref: 'cs_ret_normal' });
-        answers.cs_ret_normal = { ...session('cs_ret_normal', normal, true), client_reference_id: normal.number };
-        const ok = await stripeReturn(new Request(url('cs_ret_normal')));
-        check('a paid session on a normal order gets the secret link and the «thank you» mark', secretLink(ok) && (ok.headers.get('location') ?? '').includes('payment=success'), ok.headers.get('location'));
-
-        const cancelled = await newCard();
-        await recordPaymentAttempt(cancelled.id, { provider: 'stripe', ref: 'cs_ret_cancelled' });
-        answers.cs_ret_cancelled = { ...session('cs_ret_cancelled', cancelled, true), client_reference_id: cancelled.number };
-        await cancelOrder(cancelled.id, 'test');
-        const c = await stripeReturn(new Request(url('cs_ret_cancelled')));
-        check('a paid session on a cancelled order goes to the review page, without the secret link', c.headers.get('location')?.endsWith('/order-status?payment=review') === true && !secretLink(c), c.headers.get('location'));
-
-        const mismatch = await newCard();
-        await recordPaymentAttempt(mismatch.id, { provider: 'stripe', ref: 'cs_ret_mismatch' });
-        answers.cs_ret_mismatch = { ...session('cs_ret_mismatch', mismatch, true), client_reference_id: mismatch.number, amount_total: mismatch.totalCents + 1 };
-        const m = await stripeReturn(new Request(url('cs_ret_mismatch')));
-        check('a paid session whose amount does not match goes to the review page, without the secret link', m.headers.get('location')?.endsWith('/order-status?payment=review') === true && !secretLink(m), m.headers.get('location'));
-
-        const unpaid = await newCard();
-        await recordPaymentAttempt(unpaid.id, { provider: 'stripe', ref: 'cs_ret_unpaid' });
-        answers.cs_ret_unpaid = { ...session('cs_ret_unpaid', unpaid, false), status: 'open', client_reference_id: unpaid.number };
-        const u = await stripeReturn(new Request(url('cs_ret_unpaid')));
-        check('an unpaid session goes to the failed page, without the secret link', u.headers.get('location')?.endsWith('/order-status?payment=failed') === true && !secretLink(u), u.headers.get('location'));
-
-        const processing = await newCard();
-        await recordPaymentAttempt(processing.id, { provider: 'stripe', ref: 'cs_ret_processing' });
-        answers.cs_ret_processing = { ...session('cs_ret_processing', processing, false), status: 'complete', client_reference_id: processing.number };
-        const p = await stripeReturn(new Request(url('cs_ret_processing')));
-        check('a session with a delayed payment goes to the pending page, without the secret link', p.headers.get('location')?.endsWith('/order-status?payment=pending') === true && !secretLink(p), p.headers.get('location'));
-        check('…and the checkout is marked as processing', (await attemptOf('cs_ret_processing'))?.status === 'processing', (await attemptOf('cs_ret_processing'))?.status);
-
-        console.log('  Stripe: the return route is throttled per address');
-        fromIp('198.51.100.7');
-        answers.cs_ret_limit = { ...session('cs_ret_limit', unpaid, false), status: 'open', client_reference_id: unpaid.number };
-        let allowed = 0;
-        let refused: Response | null = null;
-        for (let i = 1; i <= 21; i++) {
-          const res = await stripeReturn(new Request(url('cs_ret_limit')));
-          if (res.headers.get('location')?.endsWith('/order-status')) refused = res;
-          else allowed++;
-        }
-        check('the 21st return from one address within ten minutes is sent to the order-status page', allowed === 20 && refused !== null, { allowed, refused: refused?.headers.get('location') });
-        fromIp(null);
-      } finally {
-        sessions.retrieve = realRetrieve;
-      }
-    }
 
     console.log('  A renamed coupon');
     await db.update(coupons).set({ isActive: true, minSubtotalCents: 0, maxUses: 1, usedCount: 0 }).where(eq(coupons.code, 'WELCOME5'));
@@ -1252,81 +1125,6 @@ async function main() {
     const afterCancel = (await db.select().from(coupons).where(eq(coupons.id, couponRow.id)))[0];
     check('cancelling the order after the coupon was renamed still gives the use back', afterCancel.usedCount === 0, afterCancel.usedCount);
     await db.update(coupons).set({ code: 'WELCOME5' }).where(eq(coupons.id, couponRow.id));
-
-    console.log('  Stripe: a paid checkout that matches no order');
-    {
-      const { unmatchedPayments } = await import('../src/lib/db/schema');
-      const outboxDir = path.join(dir, 'data', 'outbox');
-      const filesNow = () => {
-        try {
-          return readdirSync(outboxDir);
-        } catch {
-          return [] as string[];
-        }
-      };
-      const orphan = { id: 'cs_orphan_1', payment_status: 'paid', status: 'complete', client_reference_id: 'OC-NOPE-1', metadata: { orderId: '999991', orderNumber: 'OC-NOPE-1' }, amount_total: 1999, currency: 'eur', payment_intent: 'pi_orphan_1' };
-      const before = new Set(filesNow());
-      const a1 = await deliver('checkout.session.completed', orphan);
-      check('the webhook answers 200 for a paid checkout with no order', a1.status === 200, a1.status);
-      const rows = await db.select().from(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'));
-      check('…and the payment is kept in unmatched_payments', rows.length === 1 && rows[0].transactionId === 'pi_orphan_1' && rows[0].amountCents === 1999 && rows[0].currency === 'EUR' && rows[0].merchantTrns === 'OC-NOPE-1', rows);
-      const mails = filesNow().filter((f) => !before.has(f));
-      check('…and the owner is mailed once', mails.length === 1, mails);
-      await deliver('checkout.session.completed', orphan);
-      check('a repeated delivery adds no second row and no second mail', (await db.select().from(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'))).length === 1 && filesNow().filter((f) => !before.has(f)).length === 1);
-      await deliver('checkout.session.completed', { ...orphan, id: 'cs_orphan_2', payment_status: 'unpaid', payment_intent: 'pi_orphan_2' });
-      await deliver('checkout.session.async_payment_failed', { ...orphan, id: 'cs_orphan_3', payment_status: 'unpaid', payment_intent: 'pi_orphan_3' });
-      check('an unpaid or failed session with no order records nothing', (await db.select().from(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'))).length === 1);
-
-      await db.delete(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe')); // the rows above are done with
-      // the buyer's browser coming back from Stripe: same helper, and the buyer is sent to the «needs the shop» page
-      const { GET: stripeReturn } = await import('../src/app/api/payments/stripe/return/route');
-      const sessions = stripe().checkout.sessions as unknown as { retrieve: (id: string) => Promise<unknown> };
-      const realRetrieve = sessions.retrieve;
-      const answers: Record<string, Record<string, unknown>> = {
-        cs_orphan_ret: { id: 'cs_orphan_ret', payment_status: 'paid', status: 'complete', client_reference_id: 'OC-NOPE-2', metadata: { orderId: '999992', orderNumber: 'OC-NOPE-2' }, amount_total: 2550, currency: 'eur', payment_intent: 'pi_orphan_ret' },
-        cs_orphan_unpaid: { id: 'cs_orphan_unpaid', payment_status: 'unpaid', status: 'open', client_reference_id: 'OC-NOPE-3', metadata: { orderId: '999993', orderNumber: 'OC-NOPE-3' }, amount_total: 2550, currency: 'eur', payment_intent: null },
-      };
-      sessions.retrieve = async (id: string) => answers[id];
-      try {
-        const beforeRet = new Set(filesNow());
-        const ret = await stripeReturn(new Request('http://localhost/api/payments/stripe/return?session_id=cs_orphan_ret'));
-        check('the RETURN of a paid checkout with no order goes to the order-status page, not home', ret.headers.get('location')?.endsWith('/order-status?payment=review') === true, ret.headers.get('location'));
-        const retRows = await db.select().from(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'));
-        check('…the payment is kept in unmatched_payments (EUR, the order reference, the amount)', retRows.length === 1 && retRows[0].transactionId === 'pi_orphan_ret' && retRows[0].amountCents === 2550 && retRows[0].currency === 'EUR' && retRows[0].merchantTrns === 'OC-NOPE-2', retRows);
-        const retMails = filesNow().filter((f) => !beforeRet.has(f));
-        check('…and the owner is mailed once', retMails.length === 1 && retMails[0].includes('oilcenterthess@gmail.com'), retMails);
-        await stripeReturn(new Request('http://localhost/api/payments/stripe/return?session_id=cs_orphan_ret'));
-        check('…coming back again adds no second row and no second mail', (await db.select().from(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'))).length === 1 && filesNow().filter((f) => !beforeRet.has(f)).length === 1);
-        const retUnpaid = await stripeReturn(new Request('http://localhost/api/payments/stripe/return?session_id=cs_orphan_unpaid'));
-        check('an UNPAID checkout with no order goes home and records nothing', retUnpaid.headers.get('location')?.endsWith('/') === true && !retUnpaid.headers.get('location')?.includes('order-status') && (await db.select().from(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'))).length === 1, retUnpaid.headers.get('location'));
-        // the webhook for the same payment finds the row the return made: still one row, one mail
-        await deliver('checkout.session.completed', { ...answers.cs_orphan_ret });
-        check('the webhook for the same payment adds nothing either', (await db.select().from(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'))).length === 1 && filesNow().filter((f) => !beforeRet.has(f)).length === 1);
-
-        // a paid session this shop did not create (a Payment Link, another site on the same Stripe account): not ours, so not reported
-        const rowsBefore = (await db.select().from(unmatchedPayments)).length;
-        const mailsBefore = filesNow().length;
-        const foreign: Record<string, Record<string, unknown>> = {
-          cs_foreign_bare: { id: 'cs_foreign_bare', payment_status: 'paid', status: 'complete', amount_total: 4200, currency: 'eur', payment_intent: 'pi_foreign_bare' },
-          cs_foreign_noref: { id: 'cs_foreign_noref', payment_status: 'paid', status: 'complete', metadata: { orderId: '999994' }, amount_total: 4200, currency: 'eur', payment_intent: 'pi_foreign_noref' },
-          cs_foreign_nometa: { id: 'cs_foreign_nometa', payment_status: 'paid', status: 'complete', client_reference_id: 'SOMEONE-ELSE', amount_total: 4200, currency: 'eur', payment_intent: 'pi_foreign_nometa' },
-          cs_foreign_badmeta: { id: 'cs_foreign_badmeta', payment_status: 'paid', status: 'complete', client_reference_id: 'OC-X', metadata: { orderId: 'abc' }, amount_total: 4200, currency: 'eur', payment_intent: 'pi_foreign_badmeta' },
-        };
-        Object.assign(answers, foreign);
-        for (const [id, sess] of Object.entries(foreign)) {
-          const hook = await deliver('checkout.session.completed', sess);
-          const back = await stripeReturn(new Request(`http://localhost/api/payments/stripe/return?session_id=${id}`));
-          check(`${id}: the webhook answers 200 and the return goes home`, hook.status === 200 && back.headers.get('location')?.includes('order-status') === false, [hook.status, back.headers.get('location')]);
-        }
-        check('paid sessions without our markers record nothing', (await db.select().from(unmatchedPayments)).length === rowsBefore, (await db.select().from(unmatchedPayments)).length - rowsBefore);
-        check('…and mail no one', filesNow().length === mailsBefore, filesNow().length - mailsBefore);
-        check('…while our own marked session is still reported (the filter is not a blanket ignore)', (await db.select().from(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'))).some((r) => r.transactionId === 'pi_orphan_ret'));
-      } finally {
-        sessions.retrieve = realRetrieve;
-      }
-      await db.delete(unmatchedPayments).where(eq(unmatchedPayments.provider, 'stripe'));
-    }
 
     console.log('  Payment mails survive a crash (mail queue)');
     {
@@ -1431,6 +1229,10 @@ async function main() {
       const before = await countGivenUpMails();
       await db.update(mailOutbox).set({ givenUpAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000) }).where(eq(mailOutbox.orderId, q4.id));
       check('…and one given up more than 30 days ago is not', (await countGivenUpMails()) === before - 1, [before, await countGivenUpMails()]);
+      // an alert about a payment that matches no order cannot be listed or resent from an order: it is not counted
+      const countBeforeUnmatched = await countGivenUpMails();
+      await db.insert(mailOutbox).values({ kind: 'unmatched_payment', orderId: null, attempts: 27, givenUpAt: new Date() });
+      check('a given-up alert for a payment with no order is not counted (no order to resend it from)', (await countGivenUpMails()) === countBeforeUnmatched, [countBeforeUnmatched, await countGivenUpMails()]);
     }
 
     console.log('  A deleted and recreated coupon');

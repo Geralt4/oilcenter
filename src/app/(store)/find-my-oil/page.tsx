@@ -4,6 +4,7 @@ import { OilFinderForm } from '@/components/store/oil-finder-form';
 import { Breadcrumbs } from '@/components/store/product-listing';
 import { getProductBySlug } from '@/lib/catalog';
 import { getSettings } from '@/lib/settings.server';
+import { createFormChallenge } from '@/lib/spam-guard';
 import { telHref } from '@/lib/utils';
 
 export const metadata: Metadata = {
@@ -25,6 +26,7 @@ export default async function FindMyOilPage({ searchParams }: Props) {
   const slug = Array.isArray(wanted) ? wanted[0] : wanted;
   const [{ shop }, hit] = await Promise.all([getSettings(), slug ? getProductBySlug(slug) : null]);
   const product = hit ? { slug: hit.slug, name: [hit.brand?.name, hit.name].filter(Boolean).join(' ') } : null;
+  const challenge = createFormChallenge('oil-finder');
 
   return (
     <div className="container-page py-6 sm:py-8">
@@ -63,7 +65,7 @@ export default async function FindMyOilPage({ searchParams }: Props) {
           </a>
         </div>
 
-        <OilFinderForm product={product} />
+        <OilFinderForm product={product} challenge={challenge} shopPhone={shop.phone} />
       </section>
     </div>
   );

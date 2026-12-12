@@ -35,22 +35,22 @@ item 5). The owner, not the developer, has to open and verify the Viva merchant 
 4. In parallel Viva calls `/api/payments/viva/webhook` (event 1796, "Transaction Payment Created"). The webhook also
    re-fetches the transaction and settles the order if it is not already settled. Whichever arrives first wins; the second
    changes nothing.
-5. `markOrderPaid` checks that the amount equals the order total, sets the order paid and sends the confirmation e-mail once.
+5. `recordPayment` in `src/lib/orders.ts` checks that the amount equals the order total, sets the order paid and queues the confirmation e-mail once.
 
 ## 3. What is in the code today
 
 | Part | Where | State |
 | --- | --- | --- |
 | Smart Checkout adapter (token, order, redirect, transaction check) | `src/lib/payments/viva.ts` | written, never run against Viva |
-| Return page / webhook | `src/app/api/payments/viva/{return,webhook}/route.ts` | written; return is rate-limited, webhook is not |
-| Mark paid (idempotent, amount check) | `markOrderPaid` in `src/lib/orders.ts` | tested (`test:orders`) |
+| Return page / webhook | `src/app/api/payments/viva/{return,webhook}/route.ts` | both rate-limited, with an optional IP allow-list for the webhook |
+| Mark paid (idempotent, amount check) | `recordPayment` in `src/lib/orders.ts` | tested (`test:orders`) |
 | Attempt history, outcomes, alerts | `src/lib/payments/attempts.ts`, `recordPayment` in `src/lib/orders.ts`, `settle.ts` | tested (`test:orders`, `test:viva`) |
 | Adapter, routes, gates | — | `npm run test:viva` (mocked network) and `npm run test:card` (real browser against a fake Viva server) |
 | Switches | `COMMERCE_ENABLED`, `VIVA_*` keys, Admin → Ρυθμίσεις | all three keep it off today |
 
 ## 4. Gaps, ranked
 
-Code for gaps 1–4 and 6–10 was written on 18.10.2026 and is covered by mocked-network tests; it has still never talked to Viva. Everything is behind the same switches, so the shop behaves exactly as before until the e-shop opens. The Stripe routes keep their old lookup (same weakness as gap 1, not touched). Stripe attempts are recorded too, but the Stripe routes never mark them, so a Stripe attempt that stays `created` does not mean unpaid.
+Code for gaps 1–4 and 6–10 was written on 18.10.2026 and is covered by mocked-network tests; it has still never talked to Viva. Everything is behind the same switches, so the shop behaves exactly as before until the e-shop opens. (Stripe was removed from the shop on 12.12.2026.)
 
 Effort S ≈ hours, M ≈ a day or two. "Money risk" is what goes wrong if it is left as it is.
 
@@ -194,8 +194,10 @@ online cards from domestic/EEA consumers 2.19 % + €0.24 per transaction; domes
 Order on the day the e-shop opens: (1) re-run all tests (`test:viva`, `test:orders`, `test:admin`, `test:card`); (2) demo run
 (section 6); (3) real account and its payment source; (4) set the live keys and `VIVA_ENV=live` on Railway, and remove
 `COMMERCE_ENABLED=false`; (5) **then** register the webhook and press «Verify» (the verification request is answered with
-503 while commerce is off or the merchant keys are missing, so registering it earlier fails); (6) turn ordering on in
-Admin → Ρυθμίσεις; (7) place and refund one real small order.
+503 while commerce is off or the merchant keys are missing, so registering it earlier fails); (6) place and refund one
+real small order as a logged-in admin with public ordering off; (7) turn ordering on in Admin → Ρυθμίσεις after the test passes.
+
+See [VIVA-LIVE-READY.md](VIVA-LIVE-READY.md) for the step-by-step live test and refund.
 
 Two things to remember on that day:
 - **The domain.** Viva binds the payment source (and the Success/Failure/Webhook URLs) to the address the shop really
@@ -209,6 +211,14 @@ Two things to remember on that day:
   IPv4 ranges like `40.127.253.112/28` and IPv6 addresses, and the server refuses to boot on an entry it cannot read. Leave
   it unset if in doubt: the webhook is safe without it (every event is re-read from Viva).
 - **`VIVA_ENV`** must be exactly `demo` or `live` once the Viva keys are set; the startup check refuses anything else.
+- **Startup checks.** The server refuses to boot with partial Smart Checkout credentials or demo credentials on a public
+  `SITE_URL` with commerce on. It warns if card payments are configured and commerce is on but the merchant ID or API key is missing.
 
-**Off again at any moment:** set `COMMERCE_ENABLED=false` (orders, accounts and payments refuse server-side), or unset the
-`VIVA_CLIENT_ID` key (card disappears from checkout and is refused). Orders already paid stay paid.
+- **Withdrawals and card payments.** A buyer can declare a withdrawal while a Viva checkout is still open. The order is then on
+  hold: «Πληρωμή» on the order page is hidden and refused server-side, and a payment that still lands is recorded as paid but
+  flagged («ΠΡΟΣΟΧΗ … δήλωσης υπαναχώρησης», outcome `held_withdrawal`): no confirmation to the buyer, the status stays.
+  Refund it in Viva, mark «Επιστροφή χρημάτων», then mark the declaration handled in *Υπαναχωρήσεις*. The browser return
+  sends such an order to the review notice, not to «ευχαριστούμε».
+
+**To turn commerce off**, set `COMMERCE_ENABLED=false` and deploy. Orders already paid stay paid. If a buyer may have
+paid on a Viva checkout that was already open, reconcile that transaction in Viva before retrying or refunding it.

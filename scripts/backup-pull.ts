@@ -1,6 +1,6 @@
 import './env';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
@@ -40,9 +40,12 @@ async function main() {
   if (name.endsWith('.gz.enc')) {
     const gz = `${out}.gz`;
     await writeFile(gz, plain);
-    await pipeline(createReadStream(gz), createGunzip(), createWriteStream(out));
-    const { rm } = await import('node:fs/promises');
-    await rm(gz, { force: true });
+    // the temporary file is the decrypted backup (customer data): it never stays behind, also when gunzip fails
+    try {
+      await pipeline(createReadStream(gz), createGunzip(), createWriteStream(out));
+    } finally {
+      await rm(gz, { force: true });
+    }
   } else {
     await writeFile(out, plain);
   }

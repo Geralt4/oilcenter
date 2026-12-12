@@ -262,7 +262,9 @@ export type PaymentOutcome =
   /** a second, different payment for an order that is already paid (two open checkouts both paid) */
   | 'duplicate_payment'
   /** a problem the owner was already told about for this checkout (the browser return and the webhook both report it) */
-  | 'already_flagged';
+  | 'already_flagged'
+  /** paid while the order is on hold for a withdrawal declaration: recorded and flagged, the order does not move on */
+  | 'held_withdrawal';
 
 /** Puts the order on the owner's «χρειάζεται έλεγχο» list (dashboard, order list); cleared by hand once it has been dealt with. */
 export async function flagForReview(orderId: number, exec: Executor = db): Promise<void> {
@@ -292,6 +294,24 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
     const outcome = await (async (): Promise<PaymentOutcome> => {
       const [order] = await tx.select().from(orders).where(eq(orders.id, orderId));
       if (!order) return 'unknown_order';
+      // A wrong currency or amount is never recorded as the order's payment: the owner is told instead.
+      const currency = info.currency ? info.currency.toUpperCase() : null;
+      const problem: PaymentOutcome | null = currency && currency !== 'EUR' ? 'currency_mismatch' : info.amountCents !== order.totalCents ? 'amount_mismatch' : null;
+      const reportProblem = async (kind: 'currency_mismatch' | 'amount_mismatch'): Promise<PaymentOutcome> => {
+        // the browser return and the webhook both report the same wrong payment: only the first one raises the alarm
+        if (info.attemptRef && !(await claimAttemptStatus(orderId, info.provider, info.attemptRef, 'mismatch', info.ref, ['created', 'processing', 'failed'], tx))) return 'already_flagged';
+        await flagForReview(orderId, tx);
+        await addOrderEvent(
+          orderId,
+          'payment',
+          kind === 'currency_mismatch'
+            ? `ΠΡΟΣΟΧΗ: η πληρωμή έγινε σε νόμισμα ${currency} αντί για EUR. Αναφορά ${info.provider}: ${info.ref}`
+            : `ΠΡΟΣΟΧΗ: το ποσό που εισπράχθηκε (${formatPrice(info.amountCents)}) διαφέρει από το σύνολο της παραγγελίας (${formatPrice(order.totalCents)}). Αναφορά ${info.provider}: ${info.ref}`,
+          'system',
+          tx,
+        );
+        return kind;
+      };
       if (order.paymentStatus === 'paid' || order.paymentStatus === 'refunded') {
         // The same payment arrives twice (browser return + webhook, or a replayed return URL) with the same reference. A
         // DIFFERENT reference on a paid order is a second charge: the buyer paid on two checkouts, or paid online after the
@@ -300,6 +320,8 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
         const second = Boolean(info.attemptRef) && info.ref !== order.paymentTransactionId;
         if (!second) return 'already_paid';
         if (order.paymentTransactionId === null) {
+          // A payment of the wrong amount or currency cannot be the money the owner saw: it is not attached to the order.
+          if (problem) return reportProblem(problem);
           // The owner marked this order paid by hand (the usual reason: the webhook failed and the money showed up in the
           // gateway). The payment that now arrives is most likely that very money, so it is attached to the order, not
           // called a second charge. It is still put on the owner's list, with neutral wording, because a buyer who ALSO paid
@@ -313,16 +335,21 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
           await claimAttemptStatus(orderId, info.provider, info.attemptRef!, 'paid', info.ref, ['created', 'processing', 'failed', 'mismatch'], tx);
           await flagForReview(orderId, tx);
           const refunded = order.paymentStatus === 'refunded';
+          // marked paid by hand and then cancelled: no «thank you» to the buyer, the owner checks whether the money went back
+          const cancelled = !refunded && order.status === 'cancelled';
           await addOrderEvent(
             orderId,
             'payment',
-            refunded
+            cancelled
+              ? `ΠΡΟΣΟΧΗ: ήρθε η πληρωμή ${info.provider} (αναφορά ${info.ref}, ${formatPrice(info.amountCents)}) για παραγγελία που είχε σημειωθεί χειροκίνητα ως εξοφλημένη και είναι ακυρωμένη. Ελέγξτε στον πάροχο πληρωμών αν τα χρήματα έχουν ήδη επιστραφεί· αν όχι, επιστρέψτε τα και σημειώστε «Επιστροφή χρημάτων».`
+              : refunded
               ? `ΠΡΟΣΟΧΗ: ήρθε η πληρωμή ${info.provider} (αναφορά ${info.ref}, ${formatPrice(info.amountCents)}) για παραγγελία που είχε σημειωθεί χειροκίνητα ως εξοφλημένη και μετά ως επιστραφείσα. Ελέγξτε στον πάροχο πληρωμών αν αυτή η πληρωμή έχει ήδη επιστραφεί· αν όχι, επιστρέψτε την. Μετά πατήστε «Το χειρίστηκα».`
               : `Η πληρωμή ${info.provider} (αναφορά ${info.ref}, ${formatPrice(info.amountCents)}) αντιστοιχίστηκε σε παραγγελία που είχε σημειωθεί εξοφλημένη χειροκίνητα. Αν είχατε εισπράξει και με άλλον τρόπο (μετρητά, τηλέφωνο), επιστρέψτε το ένα από τα δύο· αλλιώς δεν χρειάζεται ενέργεια. Πατήστε «Το χειρίστηκα» όταν το ελέγξετε.`,
             'system',
             tx,
           );
-          return refunded ? 'paid_after_refund' : 'paid_after_manual';
+          // on hold for a withdrawal: no order confirmation goes out (held_withdrawal sends the owner's alert only)
+          return refunded ? 'paid_after_refund' : cancelled ? 'late_cancelled' : order.withdrawalHold ? 'held_withdrawal' : 'paid_after_manual';
         }
         if (!(await claimAttemptStatus(orderId, info.provider, info.attemptRef!, 'paid', info.ref, ['created', 'processing', 'failed'], tx))) return 'already_flagged';
         await flagForReview(orderId, tx);
@@ -336,23 +363,7 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
         return 'duplicate_payment';
       }
 
-      const currency = info.currency ? info.currency.toUpperCase() : null;
-      const problem: PaymentOutcome | null = currency && currency !== 'EUR' ? 'currency_mismatch' : info.amountCents !== order.totalCents ? 'amount_mismatch' : null;
-      if (problem) {
-        // the browser return and the webhook both report the same wrong payment: only the first one raises the alarm
-        if (info.attemptRef && !(await claimAttemptStatus(orderId, info.provider, info.attemptRef, 'mismatch', info.ref, ['created', 'processing', 'failed'], tx))) return 'already_flagged';
-        await flagForReview(orderId, tx);
-        await addOrderEvent(
-          orderId,
-          'payment',
-          problem === 'currency_mismatch'
-            ? `ΠΡΟΣΟΧΗ: η πληρωμή έγινε σε νόμισμα ${currency} αντί για EUR. Αναφορά ${info.provider}: ${info.ref}`
-            : `ΠΡΟΣΟΧΗ: το ποσό που εισπράχθηκε (${formatPrice(info.amountCents)}) διαφέρει από το σύνολο της παραγγελίας (${formatPrice(order.totalCents)}). Αναφορά ${info.provider}: ${info.ref}`,
-          'system',
-          tx,
-        );
-        return problem;
-      }
+      if (problem) return reportProblem(problem);
 
       // The status is decided in SQL from what the row holds right now, never from the copy read above. A cancelled order
       // (e.g. the 2 h release of unpaid card orders) keeps its status: the money is recorded as received so nobody forgets it,
@@ -364,10 +375,11 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
           paidAt: new Date(),
           paymentProvider: info.provider,
           paymentTransactionId: info.ref,
-          status: sql`CASE WHEN ${orders.status} = 'pending' THEN 'confirmed' ELSE ${orders.status} END`,
+          // an order on hold for a withdrawal declaration stays where it is: the owner decides (lib/withdrawals.ts)
+          status: sql`CASE WHEN ${orders.status} = 'pending' AND ${orders.withdrawalHold} = 0 THEN 'confirmed' ELSE ${orders.status} END`,
         })
         .where(and(eq(orders.id, orderId), sql`${orders.paymentStatus} NOT IN ('paid', 'refunded')`))
-        .returning({ status: orders.status });
+        .returning({ status: orders.status, withdrawalHold: orders.withdrawalHold });
       if (updated.length === 0) return 'already_paid';
       if (info.attemptRef) await setAttemptStatus(info.provider, info.attemptRef, 'paid', info.ref, undefined, tx);
       if (updated[0].status === 'cancelled') {
@@ -380,6 +392,19 @@ export async function recordPayment(orderId: number, info: PaymentInfo): Promise
           tx,
         );
         return 'late_cancelled';
+      }
+      if (updated[0].withdrawalHold) {
+        // The buyer declared a withdrawal before this payment landed (an open checkout paid afterwards). The money is recorded
+        // so nobody forgets it, but no «thank you» goes out and the order does not move on: the owner refunds or proceeds.
+        await flagForReview(orderId, tx);
+        await addOrderEvent(
+          orderId,
+          'payment',
+          `ΠΡΟΣΟΧΗ: η πληρωμή (${info.provider}, αναφορά ${info.ref}, ${formatPrice(info.amountCents)}) ήρθε ενώ η παραγγελία είναι σε αναμονή λόγω δήλωσης υπαναχώρησης. Η κατάσταση δεν άλλαξε. Επιστρέψτε τα χρήματα από τον πάροχο πληρωμών και σημειώστε «Επιστροφή χρημάτων», ή χειριστείτε τη δήλωση και προχωρήστε την παραγγελία.`,
+          'system',
+          tx,
+        );
+        return 'held_withdrawal';
       }
       await addOrderEvent(orderId, 'payment', `Η πληρωμή με κάρτα ολοκληρώθηκε (${info.provider}, αναφορά ${info.ref}).`, 'system', tx);
       return 'paid';
@@ -409,6 +434,8 @@ export async function cancelOrder(orderId: number, actor: string, reason?: strin
                 sql`${orders.paymentStatus} NOT IN ('paid', 'refunded')`,
                 eq(orders.status, 'pending'),
                 isNull(orders.paymentFlag),
+                // an order on hold for a withdrawal waits for the owner, who also tells the buyer what happens
+                eq(orders.withdrawalHold, false),
                 // a delayed payment (SEPA…) that is still on its way is not abandoned
                 sql`NOT EXISTS (SELECT 1 FROM payment_attempts a WHERE a.order_id = ${orders.id} AND a.status = 'processing')`,
               )
@@ -463,6 +490,8 @@ export async function releaseAbandonedCardOrders(): Promise<number> {
         eq(orders.status, 'pending'),
         // an order with a payment problem waits for the owner (the money may already be taken): never auto-cancelled
         isNull(orders.paymentFlag),
+        // …nor one on hold for a withdrawal declaration
+        eq(orders.withdrawalHold, false),
         lt(orders.createdAt, cutoff),
         // the buyer finished a delayed payment that has not settled yet: wait for the gateway's answer
         sql`NOT EXISTS (SELECT 1 FROM payment_attempts a WHERE a.order_id = ${orders.id} AND a.status = 'processing')`,
@@ -512,6 +541,8 @@ export async function releaseExpiredBankTransferOrders(): Promise<number> {
         eq(orders.status, 'pending'),
         // an order with a payment problem waits for the owner: never auto-cancelled
         isNull(orders.paymentFlag),
+        // …nor one on hold for a withdrawal declaration (no «δεν εισπράχθηκε η κατάθεση» mail after the buyer withdrew)
+        eq(orders.withdrawalHold, false),
         lt(orders.createdAt, cutoff),
       ),
     );
