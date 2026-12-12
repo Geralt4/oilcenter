@@ -69,6 +69,11 @@ const nextConfig: NextConfig = {
         source: '/order/:number',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },
+      // And for the password-reset page: the reset link carries its token in the address too.
+      {
+        source: '/reset-password',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
     ];
   },
   // Keep whatever search equity the 2015 static site still has.

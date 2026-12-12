@@ -636,6 +636,8 @@ async function main() {
         await button.waitFor({ timeout: 20_000 });
         check('opening the link (twice) shows the activation button and activates nothing yet', link.startsWith(`${base}/activate?token=`) && (await verifiedAt()) === null, link);
         check('…the page sends no Referer and is kept out of search engines', firstVisit?.headers()['referrer-policy'] === 'no-referrer' && (await page.locator('meta[name="robots"]').getAttribute('content'))?.includes('noindex') === true && (await page.locator('meta[name="referrer"]').getAttribute('content')) === 'no-referrer', firstVisit?.headers()['referrer-policy']);
+        const resetPage = await page.request.get(`${base}/reset-password?token=not-a-real-token`, { maxRedirects: 0 });
+        check('the password-reset page (its link carries a token too) sends no Referer either', resetPage.headers()['referrer-policy'] === 'no-referrer', [resetPage.status(), resetPage.headers()['referrer-policy']]);
         const legacy = await page.request.get(`${base}/api/account/activate?token=${encodeURIComponent(new URL(link || base).searchParams.get('token') ?? '')}`, { maxRedirects: 0 });
         check('…and the address of the first mails only forwards to the page, spending nothing', legacy.status() === 303 && (legacy.headers().location ?? '').endsWith(`/activate?token=${encodeURIComponent(new URL(link || base).searchParams.get('token') ?? '')}`) && (await verifiedAt()) === null, legacy.status());
         await button.click();
