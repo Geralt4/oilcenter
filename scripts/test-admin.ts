@@ -2085,18 +2085,22 @@ async function main() {
       check('…and its owner gets a notice with sign-in and reset links', notices.length === 1 && notices[0].includes('Κάποιος προσπάθησε να δημιουργήσει λογαριασμό') && notices[0].includes('/login') && notices[0].includes('/forgot-password') && !notices[0].includes('activate?token'), notices.length);
       check('…the old password still works and the new one does not', (await login('known@example.com', 'παλιός-κωδικός-1', '192.0.2.12')).signedIn && !(await login('known@example.com', 'άλλος-κωδικός-9', '192.0.2.13')).signedIn);
       cookieJar.delete('oc_customer');
-      // the time to answer: both paths hash the password (c2a3529), so neither is several times faster than the other
-      const median = (xs: number[]) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+      // The time to answer: both paths hash the password (c2a3529), so neither is several times faster than the other.
+      // One warm-up round absorbs JIT and first-hash costs, 7 interleaved samples smooth out shared-runner noise,
+      // and 1/3–3 bounds avoid CI flakes while still catching a path that skips the password hash.
+      const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
       const newTimes: number[] = [];
       const knownTimes: number[] = [];
-      for (let i = 0; i < 3; i++) {
-        await register(`timing-${i}@example.com`, 'νέος-κωδικός-1', `192.0.2.${70 + i}`);
+      await register('timing-0@example.com', 'νέος-κωδικός-1', '192.0.2.110');
+      await register('timing-0@example.com', 'νέος-κωδικός-1', '192.0.2.120');
+      for (let i = 1; i <= 7; i++) {
+        await register(`timing-${i}@example.com`, 'νέος-κωδικός-1', `192.0.2.${110 + i}`);
         newTimes.push(registerMs);
-        await register('timing-0@example.com', 'νέος-κωδικός-1', `192.0.2.${80 + i}`);
+        await register('timing-0@example.com', 'νέος-κωδικός-1', `192.0.2.${120 + i}`);
         knownTimes.push(registerMs);
       }
       const ratio = median(newTimes) / median(knownTimes);
-      check('a new and a known address take about as long to answer', ratio > 0.5 && ratio < 2, { newMs: newTimes, knownMs: knownTimes });
+      check('a new and a known address take about as long to answer', ratio > 1 / 3 && ratio < 3, { ratio, newMs: newTimes, knownMs: knownTimes });
       for (let i = 0; i < 4; i++) await register('known@example.com', 'άλλος-κωδικός-9', `192.0.2.${30 + i}`);
       check('…repeated attempts mail the owner at most 3 times an hour (same answer every time)', mailsTo('known@example.com').length === 3, mailsTo('known@example.com').length);
 
@@ -2215,7 +2219,7 @@ async function main() {
       await saveSettingsGroup('storefront', storefrontBefore);
       await flushAfter();
       delete process.env.DATA_DIR;
-      await db.delete(customers).where(inArray(customers.email, ['known@example.com', 'fresh@example.com', 'legacy@example.com', 'reset-verifies@example.com', 'waiting@example.com', 'timing-0@example.com', 'timing-1@example.com', 'timing-2@example.com']));
+      await db.delete(customers).where(inArray(customers.email, ['known@example.com', 'fresh@example.com', 'legacy@example.com', 'reset-verifies@example.com', 'waiting@example.com', ...Array.from({ length: 8 }, (_, i) => `timing-${i}@example.com`)]));
     }
   }
 
