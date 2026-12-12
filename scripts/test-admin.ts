@@ -2240,6 +2240,40 @@ async function main() {
     await db.delete(adminUsers).where(inArray(adminUsers.email, [email, 'script-new@example.com']));
   }
 
+  console.log('Deleting a customer account on request');
+  {
+    const { customers, orderEvents } = await import('../src/lib/db/schema');
+    const { hashPassword } = await import('../src/lib/auth/password');
+    const { createSudoSession, destroySudoSession } = await import('../src/lib/auth/session');
+    const { deleteCustomerAccount } = await import('../src/app/admin/actions');
+    const [cust] = await db.insert(customers).values({ email: 'delete-me@example.com', passwordHash: await hashPassword('customer-password-1'), firstName: 'Διαγραφή', lastName: 'Πελάτης', phone: '6900000001', street: 'Οδός 9', emailVerifiedAt: new Date() }).returning();
+    const [kept] = await db.insert(orders).values({
+      number: 'OC-TEST-DEL-1', accessToken: 'delete-test-token', paymentMethod: 'cod', customerId: cust.id,
+      email: 'delete-me@example.com', phone: '6900000001', firstName: 'Διαγραφή', lastName: 'Πελάτης',
+      shippingMethod: 'courier', subtotalCents: 1999, totalCents: 1999, isTest: true,
+    }).returning();
+    const run = (fields: Record<string, string>) => deleteCustomerAccount(null, form(fields));
+    const stillThere = async () => (await db.select({ id: customers.id }).from(customers).where(eq(customers.id, cust.id))).length === 1;
+
+    await destroySudoSession();
+    const noSudo = await run({ customerEmail: 'delete-me@example.com', confirmDelete: 'on' });
+    check('without the identity confirmation the account is not deleted', noSudo?.ok === false && (await stillThere()), noSudo);
+    check('(setup) the identity confirmation is given', await createSudoSession());
+    const unticked = await run({ customerEmail: 'delete-me@example.com' });
+    check('without the «the customer asked» tick nothing is deleted', unticked?.ok === false && (await stillThere()), unticked);
+    const unknown = await run({ customerEmail: 'nobody-here@example.com', confirmDelete: 'on' });
+    check('an e-mail with no account is answered «not found»', unknown?.ok === false && (unknown.message ?? '').includes('Δεν βρέθηκε'), unknown);
+    const done = await run({ customerEmail: '  Delete-Me@Example.com ', confirmDelete: 'on' });
+    check('with both, the account is deleted (the e-mail is matched in any letter case)', done?.ok === true && !(await stillThere()), done);
+    const [orderAfter] = await db.select().from(orders).where(eq(orders.id, kept.id));
+    check('…the order stays, with its own copy of the details, no longer linked to an account', orderAfter?.customerId === null && orderAfter.email === 'delete-me@example.com' && orderAfter.lastName === 'Πελάτης', orderAfter);
+    const notes = (await db.select().from(orderEvents).where(eq(orderEvents.orderId, kept.id))).filter((e) => e.type === 'account');
+    check('…its history says the account was deleted on request (one event)', notes.length === 1 && notes[0].message.includes('διαγράφηκε μετά από αίτημά του'), notes.map((e) => e.message));
+    check('…and the result message says the order is kept', (done?.message ?? '').includes('κρατείται'), done?.message);
+    await destroySudoSession();
+    await db.delete(orders).where(eq(orders.id, kept.id));
+  }
+
   console.log('scripts/seed.ts (first admin)');
   {
     // a real run of the boot seed against this test's copy (products exist, so only the admin step does anything)

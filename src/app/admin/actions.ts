@@ -11,7 +11,7 @@ import { hashPassword, randomToken, verifyPassword } from '@/lib/auth/password';
 import { newTotpSecret, totpStep } from '@/lib/auth/totp';
 import { createSession, createSudoSession, destroySession, destroySudoSession, getAdmin, hasSudoSession, requireAdmin, revokeAllSessions } from '@/lib/auth/session';
 import { db } from '@/lib/db';
-import { adminUsers, brands, categories, contactMessages, coupons, launchSignups, orderItems, orders, priceChanges, productImages, products, sales, unmatchedPayments, variants, type BaseType, type OrderStatus, type PaymentStatus, type WithdrawalOutcome } from '@/lib/db/schema';
+import { adminUsers, brands, categories, contactMessages, coupons, customers, launchSignups, orderItems, orders, priceChanges, productImages, products, sales, unmatchedPayments, variants, type BaseType, type OrderStatus, type PaymentStatus, type WithdrawalOutcome } from '@/lib/db/schema';
 import { orderStatusMail, sendMail } from '@/lib/email';
 import { forgetTarget } from '@/lib/discount-cleanup';
 import { cleanIds, hasTargets, type Targets } from '@/lib/discounts';
@@ -256,6 +256,42 @@ export async function removeAdmin(fd: FormData): Promise<void> {
   // The count is part of the DELETE itself: two concurrent removals cannot both see "2 administrators".
   await db.delete(adminUsers).where(and(eq(adminUsers.id, id), sql`(select count(*) from admin_users) > 1`));
   revalidatePath('/admin/settings');
+}
+
+// ─── Customer accounts ───────────────────────────────────────────────────────
+/**
+ * The privacy policy promises that a customer can ask for their account to be deleted at any time. The account row goes
+ * (name, phone, address, password, marketing choice); its sessions stop working at once, because getCustomer finds no row. The
+ * orders stay, as the tax law requires and the policy says, with their own copy of the buyer's details; orders.customer_id is
+ * set to NULL by its foreign key, and each order's history says what happened.
+ */
+export async function deleteCustomerAccount(_prev: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const admin = await requireAdmin();
+  if (!(await hasSudoSession())) return { ok: false, message: 'Επιβεβαιώστε πρώτα την ταυτότητά σας (κωδικός + κωδικός εφαρμογής) στην ενότητα «Επιβεβαίωση ταυτότητας».' };
+  const email = str(fd, 'customerEmail').toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(email)) return { ok: false, message: 'Γράψτε το e-mail του λογαριασμού.', fieldErrors: { customerEmail: 'Μη έγκυρο e-mail' } };
+  if (!bool(fd, 'confirmDelete')) return { ok: false, message: 'Τσεκάρετε ότι το ζήτησε ο πελάτης και ότι η διαγραφή είναι οριστική.', fieldErrors: { confirmDelete: 'Απαιτείται' } };
+  const actor = admin.name || admin.email;
+  const result = await db.transaction(async (tx) => {
+    const [customer] = await tx.select({ id: customers.id }).from(customers).where(eq(customers.email, email));
+    if (!customer) return null;
+    const linked = await tx.select({ id: orders.id }).from(orders).where(eq(orders.customerId, customer.id));
+    for (const { id } of linked) {
+      await addOrderEvent(id, 'account', 'Ο λογαριασμός του πελάτη διαγράφηκε μετά από αίτημά του. Η παραγγελία κρατείται, χωρίς σύνδεση με λογαριασμό.', actor, tx);
+    }
+    await tx.delete(customers).where(eq(customers.id, customer.id));
+    return { id: customer.id, orders: linked.length };
+  });
+  if (!result) return { ok: false, message: 'Δεν βρέθηκε λογαριασμός πελάτη με αυτό το e-mail.', fieldErrors: { customerEmail: 'Δεν βρέθηκε' } };
+  // the id, never the address: the log must not keep what was just deleted
+  console.log(`[admin] customer account ${result.id} deleted on request by admin ${admin.id}`);
+  return {
+    ok: true,
+    message:
+      result.orders === 0
+        ? 'Ο λογαριασμός διαγράφηκε. Δεν είχε παραγγελίες.'
+        : `Ο λογαριασμός διαγράφηκε. ${result.orders === 1 ? 'Η παραγγελία του κρατείται' : `Οι ${result.orders} παραγγελίες του κρατούνται`} για τη φορολογική νομοθεσία, χωρίς σύνδεση με λογαριασμό.`,
+  };
 }
 
 /**
