@@ -1,10 +1,10 @@
 import { and, count, eq, gte, isNotNull, isNull, lt, lte, or } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { orderEvents, orders, withdrawalMails, withdrawals, type WithdrawalMailKind } from '@/lib/db/schema';
-import { sendMailDetailed, withdrawalOwnerNoticeMail, withdrawalReceiptMail, withdrawalShopNoticeMail } from '@/lib/email';
+import { refundMail, sendMailDetailed, withdrawalOwnerNoticeMail, withdrawalReceiptMail, withdrawalShopNoticeMail } from '@/lib/email';
 import { getOrderByNumber } from '@/lib/orders';
 import { getSettings } from '@/lib/settings.server';
-import { receiptMayShowOrder, VERIFICATION_LABELS } from '@/lib/withdrawals';
+import { partialRefundsCents, receiptMayShowOrder, VERIFICATION_LABELS } from '@/lib/withdrawals';
 
 /*
  * The sending half of the withdrawal mails (rows are written by recordWithdrawal in lib/withdrawals.ts, in the same
@@ -27,6 +27,7 @@ export const WITHDRAWAL_MAIL_LABELS: Record<WithdrawalMailKind, string> = {
   receipt: 'απόδειξη προς τον πελάτη',
   shop_notice: 'ειδοποίηση προς το κατάστημα',
   owner_notice: 'ειδοποίηση στο e-mail της παραγγελίας',
+  refund_notice: 'ενημέρωση επιστροφής χρημάτων προς τον πελάτη',
 };
 
 type Row = typeof withdrawalMails.$inferSelect;
@@ -39,6 +40,17 @@ async function buildMail(row: Row) {
   const order = orderRow ? ((await getOrderByNumber(orderRow.number)) ?? null) : null;
   if (row.kind === 'receipt') return withdrawalReceiptMail({ ...w, email: row.toEmail ?? w.email }, order, receiptMayShowOrder(w, order), settings);
   if (row.kind === 'shop_notice') return withdrawalShopNoticeMail(w, order, VERIFICATION_LABELS[w.verification], settings);
+  if (row.kind === 'refund_notice') {
+    // to the address fixed when the declaration was resolved: the order's, or the typed one when there is no order
+    if (w.outcome !== 'refunded_full' && w.outcome !== 'refunded_partial') return null;
+    const full = w.outcome === 'refunded_full';
+    // a full refund after partial ones: the earlier part is named (this declaration is not partial, so it is not counted twice)
+    const earlierCents = full && order ? await partialRefundsCents(order.id) : 0;
+    return refundMail(
+      { to: row.toEmail ?? order?.email ?? w.email, name: order ? order.firstName : w.fullName, orderNumber: order?.number ?? null, full, amountCents: w.refundCents, earlierCents, paymentMethod: order?.paymentMethod ?? null, reference: w.reference },
+      settings,
+    );
+  }
   // owner notice: to the address fixed when the row was written (the order's at that moment)
   if (!order) return null;
   return withdrawalOwnerNoticeMail(w, { ...order, email: row.toEmail ?? order.email }, settings);

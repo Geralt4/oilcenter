@@ -1,15 +1,15 @@
 import Link from 'next/link';
 import { attachWithdrawal, detachWithdrawal, resendWithdrawalMails, resolveWithdrawal } from '@/app/admin/actions';
 import { AdminForm } from '@/components/admin/admin-form';
-import { Field } from '@/components/admin/ui';
+import { Check, Field } from '@/components/admin/ui';
 import type { Order, Withdrawal, WithdrawalMail, WithdrawalOutcome } from '@/lib/db/schema';
-import { cn, formatDateTime, formatDateTimeSeconds } from '@/lib/utils';
+import { cn, formatDateTime, formatDateTimeSeconds, formatPrice } from '@/lib/utils';
 import { WITHDRAWAL_MAIL_LABELS } from '@/lib/withdrawal-mail';
 import { OUTCOME_LABELS, VERIFICATION_LABELS, WINDOW_LABELS, windowStatus, withdrawalDeadline } from '@/lib/withdrawals';
 
 type Props = {
   withdrawal: Withdrawal;
-  order: Pick<Order, 'id' | 'number' | 'status' | 'receivedAt'> | null;
+  order: Pick<Order, 'id' | 'number' | 'status' | 'receivedAt' | 'totalCents'> | null;
   mails: WithdrawalMail[];
   /** on the order's own page the order link is left out */
   showOrderLink?: boolean;
@@ -55,7 +55,7 @@ export function WithdrawalCard({ withdrawal: w, order, mails, showOrderLink = tr
             ))}
           </ul>
         ))}
-        {w.resolvedAt && row('Διεκπεραίωση', <>{formatDateTime(w.resolvedAt)} · {w.resolvedBy}{w.resolutionNote ? <span className="block text-ink-700">{w.resolutionNote}</span> : null}</>)}
+        {w.resolvedAt && row('Διεκπεραίωση', <>{formatDateTime(w.resolvedAt)} · {w.resolvedBy}{w.refundCents !== null ? <span className="block tabular text-ink-900">Επιστροφή {formatPrice(w.refundCents)}</span> : null}{w.resolutionNote ? <span className="block text-ink-700">{w.resolutionNote}</span> : null}</>)}
       </dl>
 
       {failing.length > 0 && (
@@ -93,11 +93,17 @@ export function WithdrawalCard({ withdrawal: w, order, mails, showOrderLink = tr
                 {(Object.keys(OUTCOME_LABELS) as WithdrawalOutcome[]).map((o) => <option key={o} value={o}>{OUTCOME_LABELS[o]}</option>)}
               </select>
             </Field>
-            <Field label="Σημείωση" hint="Υποχρεωτική για «μέρος των χρημάτων» και «δεν ισχύει».">
+            <Field label="Ποσό επιστροφής (€)" hint={`Υποχρεωτικό για «μέρος των χρημάτων».${order ? ` Για «όλα τα χρήματα», αν το αφήσετε κενό, μπαίνει όσο μένει από τα ${formatPrice(order.totalCents)} της παραγγελίας.` : ''}`}>
+              <input name="refundAmount" inputMode="decimal" autoComplete="off" className="field tabular" placeholder="π.χ. 12,90" />
+            </Field>
+            <Field label="Σημείωση" hint="Υποχρεωτική για «μέρος των χρημάτων» και «δεν ισχύει». Δεν τη βλέπει ο πελάτης.">
               <input name="resolutionNote" maxLength={1000} className="field" placeholder="π.χ. επιστροφή στην κάρτα 12/12, αναφορά Viva …" />
             </Field>
           </div>
-          <p className="mt-2 text-xs text-ink-600">Πρώτα επιστρέψτε τα χρήματα (στον πάροχο πληρωμών ή με μεταφορά) και σημειώστε «Επιστροφή χρημάτων» στην πληρωμή της παραγγελίας. Η δήλωση εδώ κρατά το αρχείο.</p>
+          <div className="mt-3">
+            <Check name="notifyRefund" label="Ενημέρωση του πελάτη με e-mail για την επιστροφή" hint="Μόνο για «όλα» ή «μέρος των χρημάτων». Αν ο πελάτης ενημερώθηκε ήδη για ολόκληρη την επιστροφή από τη σελίδα της παραγγελίας, δεν στέλνεται δεύτερο." defaultChecked />
+          </div>
+          <p className="mt-2 text-xs text-ink-600">Πρώτα επιστρέψτε τα χρήματα (στον πάροχο πληρωμών ή με μεταφορά). Για ολόκληρο το ποσό σημειώστε και «Επιστροφή χρημάτων» στην πληρωμή της παραγγελίας: ο πελάτης παίρνει ένα μόνο e-mail. Η δήλωση εδώ κρατά το αρχείο.</p>
         </AdminForm>
       )}
     </article>

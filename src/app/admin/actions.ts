@@ -25,6 +25,7 @@ import { applyPriceChanges } from '@/lib/price-apply';
 import { PRODUCT_HAS_HISTORY, productHasHistory } from '@/lib/product-history';
 import { describePriceImport, MAX_PRICE_CENTS, parseCsv, planPriceImport } from '@/lib/price-csv';
 import { accountFailuresBlocked, clientIp, loginBudgets, peekLimit, rateLimit, recordAccountFailure } from '@/lib/rate-limit';
+import { sendOrderRefundMail } from '@/lib/refund-mail';
 import { DEFAULT_SETTINGS, SKROUTZ_AVAILABILITY, type BankAccount, type DayHours, type ShopSettings } from '@/lib/settings';
 import { buildSearchText } from '@/lib/search-keywords';
 import { rebuildSearchTexts } from '@/lib/search-text';
@@ -32,7 +33,7 @@ import { getSettings, saveSettingsGroup } from '@/lib/settings.server';
 import { invalidateSkroutzFeed } from '@/lib/skroutz-feed-cache';
 import { claimUpload, finishUpload, moveClaimed, readStagedText, releaseUpload } from '@/lib/uploads';
 import { formatAthensDate, formatDate, normalizeText, parseAthensDate, parsePriceToCents, parseVolumeMl, slugify } from '@/lib/utils';
-import { resendWithdrawalMail } from '@/lib/withdrawal-mail';
+import { deliverPendingWithdrawalMail, resendWithdrawalMail } from '@/lib/withdrawal-mail';
 import { attachWithdrawal as attachWithdrawalToOrder, detachWithdrawal as detachWithdrawalFromOrder, OUTCOME_LABELS, resolveWithdrawal as resolveWithdrawalRecord } from '@/lib/withdrawals';
 
 /* Every action below starts with requireAdmin(): page-level protection alone would not cover direct action calls. */
@@ -531,7 +532,13 @@ export async function updateOrder(_prev: AdminFormState, fd: FormData): Promise<
     throw err;
   }
 
-  if (notify && status !== order.status) {
+  // A full refund marked here tells the buyer, with the amount (lib/refund-mail.ts). When the same save cancels the order, that
+  // one mail says both, instead of a «cancelled, we will contact you about the refund» mail next to it.
+  let refundMailed = false;
+  if (notify && payment === 'refunded' && order.paymentStatus !== 'refunded') {
+    refundMailed = await sendOrderRefundMail(id, actor, { cancelled: status === 'cancelled' && order.status !== 'cancelled' });
+  }
+  if (notify && status !== order.status && !(refundMailed && status === 'cancelled')) {
     const [full, settings] = await Promise.all([getOrderByNumber(order.number), getSettings()]);
     if (full) {
       const sent = await sendMail(orderStatusMail(full, settings));
@@ -578,9 +585,22 @@ export async function resolveWithdrawal(_prev: AdminFormState, fd: FormData): Pr
   if (!OUTCOMES.includes(outcome)) return { ok: false, message: 'Επιλέξτε τι έγινε με τη δήλωση.' };
   const note = str(fd, 'resolutionNote').slice(0, 1000) || null;
   if ((outcome === 'not_eligible' || outcome === 'refunded_partial') && !note) return { ok: false, message: 'Γράψτε σύντομα τον λόγο (θα τον χρειαστείτε αν ο πελάτης ρωτήσει).' };
-  const done = await resolveWithdrawalRecord(int(fd, 'id'), outcome, note, admin.name || admin.email);
+  const amountTyped = str(fd, 'refundAmount');
+  const refundCents = amountTyped ? parsePriceToCents(amountTyped) : null;
+  if (amountTyped && refundCents === null) return { ok: false, message: 'Το ποσό επιστροφής δεν είναι έγκυρο (π.χ. 12,90).' };
+  const id = int(fd, 'id');
+  const done = await resolveWithdrawalRecord(id, outcome, note, admin.name || admin.email, { cents: refundCents, notify: bool(fd, 'notifyRefund') });
+  if (!done.ok) return done;
+  // the refund notice was queued with the resolution; send it now, the sweep retries it if the mail service is down
+  const sent = done.refundMail === 'queued' ? (await deliverPendingWithdrawalMail({ withdrawalId: id })) > 0 : false;
   revalidateWithdrawal(int(fd, 'orderId') || null);
-  return done ? { ok: true, message: 'Η δήλωση σημειώθηκε ως διεκπεραιωμένη.' } : { ok: false, message: 'Η δήλωση έχει ήδη διεκπεραιωθεί.' };
+  const mailNote = {
+    queued: sent ? ' Ο πελάτης ενημερώθηκε με e-mail για την επιστροφή.' : ' Το e-mail επιστροφής προς τον πελάτη δεν στάλθηκε ακόμη: θα ξαναδοκιμαστεί (δείτε τη δήλωση).',
+    already_notified: ' Ο πελάτης είχε ήδη ενημερωθεί για την επιστροφή: δεν στάλθηκε δεύτερο e-mail.',
+    not_asked: '',
+    none: '',
+  }[done.refundMail];
+  return { ok: true, message: `Η δήλωση σημειώθηκε ως διεκπεραιωμένη.${mailNote}` };
 }
 
 /** An unmatched declaration belongs to this order (the owner recognised it). */

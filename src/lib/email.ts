@@ -348,6 +348,47 @@ export function withdrawalOwnerNoticeMail(w: Withdrawal, order: OrderWithItems, 
   return { to: order.email, subject: `Δήλωση υπαναχώρησης για την παραγγελία ${order.number}`, html: layout(shop, 'Δήλωση υπαναχώρησης', body), replyTo: shop.email || undefined };
 }
 
+/**
+ * To the CUSTOMER: money was refunded, all of it or a part. Sent from the order page («Επιστροφή χρημάτων» in the payment) and
+ * from a withdrawal declaration resolved as a refund (lib/refund-mail.ts, lib/withdrawal-mail.ts). Says the amount when it is
+ * known; never the owner's internal note.
+ */
+export function refundMail(
+  input: {
+    to: string;
+    name: string;
+    /** the order it belongs to; null for a declaration that was never matched to an order */
+    orderNumber: string | null;
+    full: boolean;
+    amountCents: number | null;
+    /** a full refund after earlier partial ones: what had already been refunded */
+    earlierCents?: number;
+    paymentMethod?: OrderWithItems['paymentMethod'] | null;
+    /** the declaration it answers, when it came from one */
+    reference?: string | null;
+    /** the order was cancelled in the same save */
+    cancelled?: boolean;
+  },
+  settings: ShopSettings,
+): Mail {
+  const { shop } = settings;
+  const what = input.orderNumber ? `της παραγγελίας σας <strong>${esc(input.orderNumber)}</strong>` : input.reference ? `για τη δήλωση υπαναχώρησης <strong>${esc(input.reference)}</strong>` : 'της αγοράς σας';
+  const opening = input.full
+    ? `${input.cancelled ? `η παραγγελία σας <strong>${esc(input.orderNumber ?? '')}</strong> ακυρώθηκε και σας επιστρέψαμε τα χρήματα.` : `σας επιστρέψαμε τα χρήματα ${what}.`}`
+    : `σας επιστρέψαμε μέρος των χρημάτων ${what}.`;
+  const amount = input.amountCents !== null && input.amountCents > 0 ? `<p style="${P}">Ποσό επιστροφής: <strong>${formatPrice(input.amountCents)}</strong>${input.reference && input.orderNumber ? ` (δήλωση υπαναχώρησης ${esc(input.reference)})` : ''}.</p>` : '';
+  const earlier = input.full && input.earlierCents && input.earlierCents > 0 ? `<p style="${P}">Μαζί με την προηγούμενη επιστροφή των ${formatPrice(input.earlierCents)}, σας έχει επιστραφεί όλο το ποσό της παραγγελίας.</p>` : '';
+  const way = input.paymentMethod === 'card' ? `<p style="${P}">Τα χρήματα επιστρέφονται στην κάρτα με την οποία πληρώσατε. Ανάλογα με την τράπεζά σας, μπορεί να χρειαστούν μερικές εργάσιμες ημέρες μέχρι να φανούν στον λογαριασμό σας.</p>` : '';
+  const body = `<p style="${P}">Γεια σας ${esc(input.name)}, ${opening}</p>${amount}${earlier}${way}<p style="margin:0;font-size:14px;line-height:1.6;">Για οποιαδήποτε ερώτηση καλέστε μας στο <a href="${esc(telHref(shop.phone))}" style="color:#11141a;">${esc(shop.phone)}</a>${shop.email ? ' ή απαντήστε σε αυτό το e-mail' : ''}.</p>`;
+  const about = input.orderNumber ? `παραγγελία ${input.orderNumber}` : input.reference ? `δήλωση ${input.reference}` : 'Oil Center';
+  return {
+    to: input.to,
+    subject: `${input.full ? 'Επιστροφή χρημάτων' : 'Μερική επιστροφή χρημάτων'}: ${about}`,
+    html: layout(shop, input.full ? 'Σας επιστρέψαμε τα χρήματα' : 'Σας επιστρέψαμε μέρος των χρημάτων', body),
+    replyTo: shop.email || undefined,
+  };
+}
+
 /** `heading` and `details` come from the forms that ask structured questions (vehicle enquiry, quote request); the e-mail is optional there. */
 export function contactMail(input: { name: string; email: string; phone?: string | null; subject?: string | null; message: string; heading?: string; details?: Array<[string, string]> | null }, settings: ShopSettings): Mail {
   const contact = [input.email && `<a href="mailto:${esc(input.email)}" style="color:#11141a;">${esc(input.email)}</a>`, input.phone && `<a href="tel:${esc(input.phone)}" style="color:#11141a;">${esc(input.phone)}</a>`].filter(Boolean).join(' · ');
