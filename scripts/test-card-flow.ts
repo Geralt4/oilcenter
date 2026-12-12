@@ -8,7 +8,7 @@
  * built from scratch (nothing is inherited from the shell) and mail lands in the throwaway DATA_DIR/outbox.
  * Playwright's browser binary is detected from the standard cache; set CHROMIUM_PATH to override it.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -253,6 +253,10 @@ async function main() {
         check('exactly one customer confirmation mail', confirmations.length === 1, mails.map((mail) => mail.subject));
         check('exactly one owner mail "Νέα παραγγελία"', ownerNew.length === 1, mails.map((mail) => mail.subject));
         check('that mail says the card payment is awaited', ownerNew.length === 1 && ownerNew[0]!.subject.endsWith('ΑΝΑΜΕΝΕΤΑΙ ΠΛΗΡΩΜΗ ΜΕ ΚΑΡΤΑ'), ownerNew.map((mail) => mail.subject));
+        // the buyer is sent to the payment page first; the shop's notice follows, so a slow mail service cannot hold the buyer back
+        const redirected = events.find((event) => event.message.startsWith('Ο πελάτης μεταφέρθηκε στη σελίδα πληρωμής'));
+        const ownerWritten = ownerNew.length === 1 ? statSync(path.join(outbox, ownerNew[0]!.file)).mtimeMs : 0;
+        check('…and it is written after the buyer was sent to the payment page', Boolean(redirected) && ownerWritten >= redirected!.createdAt.getTime(), [redirected?.createdAt, ownerWritten]);
         const ownerPaid = mails.filter((mail) => mail.subject.startsWith('Πληρώθηκε με κάρτα:'));
         check('exactly one owner mail "Πληρώθηκε με κάρτα:"', ownerPaid.length === 1, mails.map((mail) => mail.subject));
 
