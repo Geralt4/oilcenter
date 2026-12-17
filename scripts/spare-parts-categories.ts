@@ -19,3 +19,9 @@ export const SPARE_PARTS_CATEGORIES: Array<{ slug: string; parent?: string; name
   { slug: 'takakia', parent: SPARE_PARTS_ROOT, name: 'Τακάκια', icon: 'pads', description: 'Τακάκια φρένων.' },
   { slug: 'symplektis', parent: SPARE_PARTS_ROOT, name: 'Συμπλέκτης', icon: 'clutch', description: 'Σετ και εξαρτήματα συμπλέκτη.' },
 ];
+
+// Separate batch for shops that already applied the original spare parts patch.
+export const WIPERS_AND_ALL: typeof SPARE_PARTS_CATEGORIES = [
+  { slug: 'yalokatharistires', parent: SPARE_PARTS_ROOT, name: 'Υαλοκαθαριστήρες', icon: 'car', description: 'Υαλοκαθαριστήρες για το παρμπρίζ και το πίσω τζάμι.' },
+  { slug: 'all', name: 'All', icon: 'grease', description: 'Διάφορα προϊόντα που δεν ανήκουν στις υπόλοιπες κατηγορίες.' },
+];

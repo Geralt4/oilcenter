@@ -2499,7 +2499,9 @@ async function main() {
     const slugs = SPARE_PARTS_CATEGORIES.map((c) => c.slug);
     const subSlugs = slugs.filter((slug) => slug !== SPARE_PARTS_ROOT);
     // a database seeded from today's catalogue has them already, the hosted one has none: start from the hosted state
-    const original = await db.select().from(categories).where(inArray(categories.slug, slugs));
+    const extra = ['yalokatharistires', 'all'];
+    const original = await db.select().from(categories).where(inArray(categories.slug, [...slugs, ...extra]));
+    await db.delete(categories).where(inArray(categories.slug, extra));
     const clear = () => db.delete(categories).where(inArray(categories.slug, slugs));
     const mine = async () => (await db.select().from(categories).where(inArray(categories.slug, slugs))).sort((a, b) => a.sort - b.sort);
     await clear();
@@ -2550,6 +2552,15 @@ async function main() {
     const refused = await patch.run();
     check('if that slug is a subcategory nothing is added', (await mine()).length === 1 && refused.startsWith('nothing added'), refused);
 
+    await clear();
+    await patch.run();
+    const update = PATCHES.find((p) => p.id === 'wipers-and-all')!;
+    await update.run();
+    const updated = await getCategoryTree();
+    check('wipers appear under spare parts', updated.find((c) => c.slug === SPARE_PARTS_ROOT)?.children.some((c) => c.slug === extra[0] && c.name === 'Υαλοκαθαριστήρες') === true);
+    check('All is a separate top-level category', updated.at(-1)?.slug === 'all' && updated.at(-1)?.name === 'All');
+    check('repeat update keeps both categories', (await update.run()).startsWith('0 categories added'));
+    await db.delete(categories).where(inArray(categories.slug, extra));
     await clear();
     if (original.length) await db.insert(categories).values([...original].sort((a, b) => (a.parentId ?? 0) - (b.parentId ?? 0)));
     check('the categories are as they were before this test', JSON.stringify(await db.select().from(categories).orderBy(asc(categories.id))) === JSON.stringify([...others, ...original].sort((a, b) => a.id - b.id)));

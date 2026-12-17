@@ -8,7 +8,7 @@ import { pruneDeadTargets } from '../src/lib/discount-cleanup';
 import { hasLabelElements } from '../src/lib/ghs';
 import { savePatchProblems } from '../src/lib/patch-problems';
 import { applyHazardLabels, applyManufacturerSpecs } from './manufacturer-data';
-import { SPARE_PARTS_CATEGORIES, SPARE_PARTS_ROOT } from './spare-parts-categories';
+import { SPARE_PARTS_CATEGORIES, SPARE_PARTS_ROOT, WIPERS_AND_ALL } from './spare-parts-categories';
 
 async function pruneDeadTargetsPatch(): Promise<string> {
   const { cleaned, switchedOff } = await pruneDeadTargets();
@@ -233,7 +233,7 @@ async function removeDeadSdsLink(): Promise<string> {
  * and the missing subcategories go under the «Ανταλλακτικά» that exists. The menu has two levels, so if that slug
  * belongs to a subcategory nothing is added at all.
  */
-async function addSparePartsCategories(): Promise<string> {
+async function addCategories(batch: typeof SPARE_PARTS_CATEGORIES): Promise<string> {
   const rows = await db.select({ id: categories.id, slug: categories.slug, parentId: categories.parentId, sort: categories.sort }).from(categories);
   const have = new Map(rows.map((c) => [c.slug, c]));
   const root = have.get(SPARE_PARTS_ROOT);
@@ -241,8 +241,9 @@ async function addSparePartsCategories(): Promise<string> {
   let sort = rows.reduce((max, c) => Math.max(max, c.sort), -1);
   let rootId = root?.id ?? null;
   const added: string[] = [];
-  for (const c of SPARE_PARTS_CATEGORIES) {
+  for (const c of batch) {
     if (have.has(c.slug)) continue;
+    if (c.parent && rootId === null) throw new Error('Missing Ανταλλακτικά parent');
     const [row] = await db
       .insert(categories)
       .values({ slug: c.slug, name: c.name, parentId: c.parent ? rootId : null, icon: c.icon, description: c.description, sort: ++sort })
@@ -250,7 +251,7 @@ async function addSparePartsCategories(): Promise<string> {
     if (c.slug === SPARE_PARTS_ROOT) rootId = row.id;
     added.push(c.slug);
   }
-  const kept = SPARE_PARTS_CATEGORIES.length - added.length;
+  const kept = batch.length - added.length;
   return `${added.length} categories added${added.length ? ` (${added.join(', ')})` : ''}${kept ? `, ${kept} already there and kept` : ''}`;
 }
 
@@ -304,7 +305,8 @@ export const PATCHES: Patch[] = [
   // One safety data sheet link answers 404 at the manufacturer: taken off the product page.
   { id: '2026-12-06-dead-sds-link', run: removeDeadSdsLink },
   // «Ανταλλακτικά» and its subcategories, empty, after «Γράσα»: the owner adds the products in the admin.
-  { id: '2026-12-07-spare-parts-categories', run: addSparePartsCategories },
+  { id: '2026-12-07-spare-parts-categories', run: () => addCategories(SPARE_PARTS_CATEGORIES) },
+  { id: 'wipers-and-all', run: () => addCategories(WIPERS_AND_ALL), requires: ['2026-12-07-spare-parts-categories'] },
 ];
 
 const KEY = 'dataPatches';

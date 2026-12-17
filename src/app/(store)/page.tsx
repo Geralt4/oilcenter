@@ -96,8 +96,8 @@ export default async function HomePage() {
           </div>
 
           <div className="relative mx-auto w-full max-w-md lg:max-w-none">
-            <div className="relative aspect-[4/5] overflow-hidden rounded-[2rem] shadow-lift ring-1 ring-white/10">
-              <Image src="/shop/counter-total-quartz.webp" alt="Λιπαντικά TotalEnergies Quartz Ineo RCP 5W-30 σε συσκευασίες 5 L και 1 L στον πάγκο του καταστήματος, με τα ράφια στο βάθος" fill priority sizes="(min-width: 1024px) 520px, 90vw" className="object-cover" />
+            <div className="relative aspect-[4/5] overflow-hidden bg-white rounded-[2rem] shadow-lift ring-1 ring-white/10">
+              <Image src="/catalog/castrol-edge-5w-30-ll-4l.webp" alt="Castrol EDGE 5W-30 LL 4 L" fill priority sizes="(min-width: 1024px) 520px, 90vw" className="object-contain pb-20 pt-6" />
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink-950/90 to-transparent p-6 pt-20">
                 <p className="eyebrow text-oil-300">Το κατάστημά μας</p>
                 <p className="mt-1 text-lg font-semibold">{shop.street}, {shop.city}</p>

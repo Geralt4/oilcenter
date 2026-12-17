@@ -363,6 +363,19 @@
       "name": "Συμπλέκτης",
       "icon": "clutch",
       "description": "Σετ και εξαρτήματα συμπλέκτη."
+    },
+    {
+      "slug": "yalokatharistires",
+      "parent": "antallaktika",
+      "name": "Υαλοκαθαριστήρες",
+      "icon": "car",
+      "description": "Υαλοκαθαριστήρες για το παρμπρίζ και το πίσω τζάμι."
+    },
+    {
+      "slug": "all",
+      "name": "All",
+      "icon": "grease",
+      "description": "Διάφορα προϊόντα που δεν ανήκουν στις υπόλοιπες κατηγορίες."
     }
   ],
   "products": [
