@@ -272,6 +272,19 @@ async function addCategories(batch: typeof SPARE_PARTS_CATEGORIES): Promise<stri
  */
 export type Patch = { id: string; run: () => Promise<string>; requires?: string[] };
 
+// Preserve the original URL, category ID and product assignments on existing shops.
+async function moveMiscellaneousParts(): Promise<string> {
+  const [parent] = await db.select().from(categories).where(eq(categories.slug, SPARE_PARTS_ROOT));
+  const [misc] = await db.select().from(categories).where(eq(categories.slug, 'all'));
+  if (!misc) return 'category absent';
+  if (!parent || parent.parentId !== null) throw new Error('Missing top-level Ανταλλακτικά');
+  if (misc.parentId === parent.id && misc.name === 'Αλλα/Διάφορα') return 'already moved';
+  const [child] = await db.select().from(categories).where(eq(categories.parentId, misc.id)).limit(1);
+  if (child) throw new Error('Cannot move All while it has subcategories');
+  await db.update(categories).set({ name: 'Αλλα/Διάφορα', parentId: parent.id }).where(eq(categories.id, misc.id));
+  return 'moved Αλλα/Διάφορα under Ανταλλακτικά';
+}
+
 export const PATCHES: Patch[] = [
   // Real prices from the shop's Skroutz listing. Never overwrites a price the owner has already confirmed.
   { id: '2026-09-20-skroutz-prices', run: () => applySkroutzPrices({ verbose: false }) },
@@ -307,6 +320,7 @@ export const PATCHES: Patch[] = [
   // «Ανταλλακτικά» and its subcategories, empty, after «Γράσα»: the owner adds the products in the admin.
   { id: '2026-12-07-spare-parts-categories', run: () => addCategories(SPARE_PARTS_CATEGORIES) },
   { id: 'wipers-and-all', run: () => addCategories(WIPERS_AND_ALL), requires: ['2026-12-07-spare-parts-categories'] },
+  { id: 'move-miscellaneous-parts', run: moveMiscellaneousParts, requires: ['wipers-and-all'] },
 ];
 
 const KEY = 'dataPatches';
