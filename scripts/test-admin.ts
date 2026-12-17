@@ -2558,7 +2558,15 @@ async function main() {
     await update.run();
     const updated = await getCategoryTree();
     check('wipers appear under spare parts', updated.find((c) => c.slug === SPARE_PARTS_ROOT)?.children.some((c) => c.slug === extra[0] && c.name === 'Υαλοκαθαριστήρες') === true);
-    check('All is a separate top-level category', updated.at(-1)?.slug === 'all' && updated.at(-1)?.name === 'All');
+    const misc = updated.find((c) => c.slug === SPARE_PARTS_ROOT)?.children.find((c) => c.slug === 'all');
+    check('miscellaneous parts appear under spare parts', misc?.name === 'Αλλα/Διάφορα');
+    await db.update(categories).set({ parentId: null, name: 'All' }).where(eq(categories.slug, 'all'));
+    const move = PATCHES.find((p) => p.id === 'move-miscellaneous-parts')!;
+    await move.run();
+    const moved = await getCategoryTree();
+    const nested = moved.find((c) => c.slug === SPARE_PARTS_ROOT)?.children.find((c) => c.slug === 'all');
+    check('existing All moves in place', nested?.name === 'Αλλα/Διάφορα' && nested.id === misc?.id && !moved.some((c) => c.slug === 'all'));
+    check('repeat move does nothing', (await move.run()) === 'already moved');
     check('repeat update keeps both categories', (await update.run()).startsWith('0 categories added'));
     await db.delete(categories).where(inArray(categories.slug, extra));
     await clear();

@@ -373,7 +373,8 @@
     },
     {
       "slug": "all",
-      "name": "All",
+      "parent": "antallaktika",
+      "name": "Αλλα/Διάφορα",
       "icon": "grease",
       "description": "Διάφορα προϊόντα που δεν ανήκουν στις υπόλοιπες κατηγορίες."
     }
