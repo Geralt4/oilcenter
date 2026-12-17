@@ -96,11 +96,11 @@ export default async function HomePage() {
           </div>
 
           <div className="relative mx-auto w-full max-w-md lg:max-w-none">
-            <div className="relative aspect-[4/5] overflow-hidden bg-white rounded-[2rem] shadow-lift ring-1 ring-white/10">
-              <Image src="/catalog/castrol-edge-5w-30-ll-4l.webp" alt="Castrol EDGE 5W-30 LL 4 L" fill priority sizes="(min-width: 1024px) 520px, 90vw" className="object-contain pb-20 pt-6" />
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink-950/90 to-transparent p-6 pt-20">
+            <div className="relative aspect-[3/4] overflow-hidden rounded-[2rem] shadow-lift ring-1 ring-white/10">
+              <Image src="/shop/counter-castrol-edge.png" alt="Castrol EDGE 5W-30 LL 4 L στον πάγκο του καταστήματος" fill priority sizes="(min-width: 1024px) 520px, 90vw" className="object-cover" />
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink-950/95 via-ink-950/65 to-transparent px-5 pt-10 pb-3 sm:pb-5">
                 <p className="eyebrow text-oil-300">Το κατάστημά μας</p>
-                <p className="mt-1 text-lg font-semibold">{shop.street}, {shop.city}</p>
+                <p className="mt-1 text-sm font-semibold sm:text-lg">{shop.street}, {shop.city}</p>
               </div>
             </div>
             <div className="absolute -top-4 -right-2 hidden rotate-3 rounded-2xl bg-oil-500 px-5 py-3 text-ink-950 shadow-lift sm:block">
